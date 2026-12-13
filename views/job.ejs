@@ -1,0 +1,152 @@
+<%- include('partials/header') %>
+<% const statusLabel = { open:'Open', in_progress:'In progress', submitted:'Awaiting approval', disputed:'In dispute', completed:'Completed', cancelled:'Cancelled' }; %>
+<div class="split">
+<div>
+  <div class="row gap wrapx">
+    <span class="tag"><%= job.category %></span>
+    <span class="tag <%= job.kind === 'startup_work' ? 'amber' : 'gray' %>"><%= job.kind === 'startup_work' ? 'Startup work' : 'Project help' %></span>
+    <span class="tag status-<%= job.status %>"><%= statusLabel[job.status] %></span>
+  </div>
+  <h1><%= job.title %></h1>
+  <p class="muted">Posted by <a href="/u/<%= job.requester_id %>"><%= job.requester_name %></a> · <%= ago(job.created_at) %><% if (job.deadline) { %> · Deadline <%= job.deadline %><% } %></p>
+  <div class="card"><p class="pre"><%= job.description %></p></div>
+
+  <% if (job.helper_id) { %>
+    <h2>Escrow &amp; progress</h2>
+    <div class="card">
+      <p>Hired helper: <a href="/u/<%= job.helper_id %>"><b><%= job.helper_name %></b></a> · Agreed price <b><%= inr(job.agreed_price) %></b></p>
+      <p>Escrow: <b class="esc-<%= job.escrow_status %>"><%= { held:'Held by CampusWork', released:'Released to helper', refunded:'Refunded to client', none:'—' }[job.escrow_status] %></b>
+        <% if (job.escrow_status === 'released') { %> · Fee <%= inr(job.fee) %> · Helper received <%= inr(job.payout) %><% } %></p>
+      <p class="muted">Revisions used: <%= job.revision_count %>/<%= cfg.MAX_REVISIONS %></p>
+    </div>
+  <% } %>
+
+  <% if (job.submission_text || job.submission_url) { %>
+    <h2>Delivery</h2>
+    <div class="card">
+      <% if (job.submission_url) { %><p><a href="<%= job.submission_url %>" target="_blank" rel="noopener noreferrer nofollow"><%= job.submission_url %></a></p><% } %>
+      <% if (job.submission_text) { %><p class="pre"><%= job.submission_text %></p><% } %>
+    </div>
+  <% } %>
+
+  <% if (job.status === 'disputed') { %>
+    <div class="flash error"><b>Dispute:</b> <%= job.dispute_reason %><br>An admin will decide. Money stays in escrow.</div>
+  <% } %>
+
+  <% if (isHelper && job.status === 'in_progress') { %>
+    <h2>Submit your work</h2>
+    <form method="post" action="/jobs/<%= job.id %>/submit" class="card form">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <label>Delivery link (Drive, GitHub, Figma…) <input name="submission_url" placeholder="https://"></label>
+      <label>Notes <textarea name="submission_text" rows="4" maxlength="3000"></textarea></label>
+      <button class="btn" type="submit">Submit for approval</button>
+    </form>
+  <% } %>
+
+  <% if (isOwner && job.status === 'submitted') { %>
+    <h2>Review the delivery</h2>
+    <div class="card row gap wrapx">
+      <form method="post" action="/jobs/<%= job.id %>/approve"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="btn" type="submit">Approve &amp; release payment</button></form>
+    </div>
+    <% if (job.revision_count < cfg.MAX_REVISIONS) { %>
+    <form method="post" action="/jobs/<%= job.id %>/revision" class="card form">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <label>Ask for changes <textarea name="note" rows="3" required placeholder="What should be fixed or improved?"></textarea></label>
+      <button class="btn ghost" type="submit">Request revision</button>
+    </form>
+    <% } %>
+  <% } %>
+
+  <% if ((isOwner || isHelper) && ['in_progress','submitted'].includes(job.status)) { %>
+    <details class="card"><summary>Something wrong? Open a dispute</summary>
+      <form method="post" action="/jobs/<%= job.id %>/dispute" class="form">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <label>Explain the problem <textarea name="reason" rows="3" required></textarea></label>
+        <button class="btn danger" type="submit">Open dispute</button>
+      </form>
+    </details>
+  <% } %>
+
+  <% if (job.status === 'completed' && (isOwner || isHelper)) { %>
+    <h2>Reviews</h2>
+    <% reviews.forEach(function(r){ %><div class="card"><b><%= '★'.repeat(r.rating) %><%= '☆'.repeat(5 - r.rating) %></b> by <%= r.reviewer_name %><% if (r.comment) { %><p class="pre"><%= r.comment %></p><% } %></div><% }) %>
+    <% if (!myReview) { %>
+      <form method="post" action="/jobs/<%= job.id %>/review" class="card form">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <label>Rating
+          <select name="rating"><% [5,4,3,2,1].forEach(function(n){ %><option value="<%= n %>"><%= n %> ★</option><% }) %></select>
+        </label>
+        <label>Comment <textarea name="comment" rows="3" maxlength="1000"></textarea></label>
+        <button class="btn" type="submit">Leave review</button>
+      </form>
+    <% } %>
+  <% } %>
+
+  <% if (isOwner || isHelper) { %>
+    <h2 id="chat">Messages</h2>
+    <div class="card chat">
+      <% if (!messages.length) { %><p class="muted">No messages yet.</p><% } %>
+      <% messages.forEach(function(m){ %>
+        <div class="msg <%= user && m.sender_id === user.id ? 'me' : '' %>"><b><%= m.name %></b> <span class="muted"><%= ago(m.created_at) %></span><p class="pre"><%= m.body %></p></div>
+      <% }) %>
+      <% if (job.helper_id && !['completed','cancelled'].includes(job.status)) { %>
+      <form method="post" action="/jobs/<%= job.id %>/messages" class="row gap">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <input class="grow" name="body" placeholder="Write a message…" required maxlength="2000">
+        <button class="btn small" type="submit">Send</button>
+      </form>
+      <% } else if (!job.helper_id) { %><p class="muted">Chat opens once a helper is hired.</p><% } %>
+    </div>
+  <% } %>
+</div>
+
+<aside>
+  <div class="card side">
+    <div class="price"><%= inr(job.budget) %></div>
+    <div class="muted">Client budget</div>
+    <p class="muted"><%= proposalCount %> proposal<%= proposalCount === 1 ? '' : 's' %></p>
+
+    <% if (isOwner && job.status === 'open') { %>
+      <form method="post" action="/jobs/<%= job.id %>/cancel"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="btn ghost small" type="submit">Cancel job</button></form>
+    <% } %>
+
+    <% if (!user && job.status === 'open') { %>
+      <a class="btn" href="/login">Log in to apply</a>
+    <% } else if (canApply) { %>
+      <% if (cfg.REQUIRE_BADGE && !hasBadge) { %>
+        <div class="flash error small">You need an approved <b><%= job.category %></b> badge to apply. <a href="/profile">Request one</a>.</div>
+      <% } else { %>
+        <form method="post" action="/jobs/<%= job.id %>/proposals" class="form">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <label>Your price (₹) <input type="number" name="price" value="<%= job.budget %>" min="<%= cfg.MIN_BUDGET %>" required></label>
+          <label>Why you? <textarea name="message" rows="4" required maxlength="1500" placeholder="Relevant experience, approach, timeline…"></textarea></label>
+          <button class="btn" type="submit">Send proposal</button>
+        </form>
+        <p class="muted small">Platform fee: <%= cfg.FEE_PERCENT %>% taken from your payout when the client approves.</p>
+      <% } %>
+    <% } else if (myProposal) { %>
+      <div class="flash ok small">Your proposal: <%= inr(myProposal.price) %> (<%= myProposal.status %>)</div>
+    <% } %>
+  </div>
+</aside>
+</div>
+
+<% if (isOwner && proposals.length) { %>
+<h2>Proposals (<%= proposals.length %>)</h2>
+<div class="grid2">
+  <% proposals.forEach(function(p){ %>
+    <div class="card">
+      <div class="row between"><a href="/u/<%= p.helper_id %>"><b><%= p.helper_name %></b></a><b><%= inr(p.price) %></b></div>
+      <p class="muted small"><%= p.stats.avg ? '★ ' + p.stats.avg + ' (' + p.stats.reviews + ')' : 'No reviews yet' %> · <%= p.stats.completed %> jobs done</p>
+      <p class="pre"><%= p.message %></p>
+      <% if (job.status === 'open' && p.status === 'pending') { %>
+        <form method="post" action="/proposals/<%= p.id %>/accept">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <button class="btn small" type="submit">Hire &amp; fund escrow (<%= inr(p.price) %>)</button>
+        </form>
+      <% } else { %><span class="tag <%= p.status === 'accepted' ? '' : 'gray' %>"><%= p.status %></span><% } %>
+    </div>
+  <% }) %>
+</div>
+<% } %>
+<%- include('partials/footer') %>

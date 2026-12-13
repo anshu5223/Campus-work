@@ -1,0 +1,26 @@
+<%- include('partials/header') %>
+<div class="narrow wide">
+  <h1>My profile</h1>
+  <p><a href="/u/<%= me.id %>">View public profile →</a></p>
+  <form method="post" action="/profile" class="card form">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label>Name <input name="name" value="<%= me.name %>" required maxlength="60"></label>
+    <label>College / branch <input name="college" value="<%= me.college %>" maxlength="100"></label>
+    <label>Bio <textarea name="bio" rows="4" maxlength="600" placeholder="What are you good at?"><%= me.bio %></textarea></label>
+    <button class="btn" type="submit">Save</button>
+  </form>
+
+  <h2>Skill badges</h2>
+  <p class="muted">A badge shows clients you've been checked. Share a portfolio, GitHub, Behance, YouTube or Drive link. An admin reviews it.</p>
+  <% badges.forEach(function(b){ %><div class="card row between"><span><b><%= b.domain %></b></span><span class="tag <%= b.status === 'approved' ? '' : 'gray' %>"><%= b.status %></span></div><% }) %>
+  <form method="post" action="/badges" class="card form">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label>Skill domain
+      <select name="domain"><% cfg.CATEGORIES.forEach(function(c){ %><option><%= c %></option><% }) %></select>
+    </label>
+    <label>Portfolio / proof link <input name="portfolio_url" placeholder="https://" required></label>
+    <label>Short note (experience, tools) <textarea name="note" rows="3" maxlength="800"></textarea></label>
+    <button class="btn" type="submit">Request badge</button>
+  </form>
+</div>
+<%- include('partials/footer') %>

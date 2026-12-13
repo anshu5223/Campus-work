@@ -1,0 +1,18 @@
+<%- include('partials/header') %>
+<div class="page-head"><span class="ico-tile solid"><%- include('partials/icon', {name: 'briefcase'}) %></span><h1>Browse jobs</h1></div>
+<form method="get" action="/jobs" class="filters">
+  <input name="q" value="<%= q %>" placeholder="Search jobs…">
+  <select name="category">
+    <option value="">All categories</option>
+    <% cfg.CATEGORIES.forEach(function(c){ %><option <%= c === category ? 'selected' : '' %>><%= c %></option><% }) %>
+  </select>
+  <select name="kind">
+    <option value="">All types</option>
+    <option value="project_help" <%= kind === 'project_help' ? 'selected' : '' %>>Project help</option>
+    <option value="startup_work" <%= kind === 'startup_work' ? 'selected' : '' %>>Startup work</option>
+  </select>
+  <button class="btn small" type="submit">Filter</button>
+</form>
+<% if (!jobs.length) { %><%- include('partials/empty', {message: 'No jobs match. <a href="/jobs/new">Post one?</a>'}) %><% } %>
+<div class="grid2"><% jobs.forEach(function(j){ %><%- include('partials/jobcard', {j: j}) %><% }) %></div>
+<%- include('partials/footer') %>

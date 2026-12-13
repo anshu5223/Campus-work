@@ -1,0 +1,19 @@
+<%- include('partials/header') %>
+<div class="narrow wide">
+  <h1><%= p.name %></h1>
+  <p class="muted"><%= p.college || 'Student' %> · joined <%= p.created_at.slice(0,10) %></p>
+  <div class="stats big">
+    <div><b><%= stats.avg ? stats.avg + ' ★' : '—' %></b> rating (<%= stats.reviews %> reviews)</div>
+    <div><b><%= stats.completed %></b> jobs completed</div>
+  </div>
+  <% if (p.bio) { %><div class="card"><p class="pre"><%= p.bio %></p></div><% } %>
+  <h2>Verified skills</h2>
+  <% if (!badges.length) { %><p class="muted">No verified skills yet.</p><% } %>
+  <% badges.forEach(function(b){ %>
+    <div class="card row between"><span class="tag">✓ <%= b.domain %></span><% if (b.portfolio_url) { %><a href="<%= b.portfolio_url %>" target="_blank" rel="noopener noreferrer nofollow">Portfolio</a><% } %></div>
+  <% }) %>
+  <h2>Recent reviews</h2>
+  <% if (!reviews.length) { %><p class="muted">No reviews yet.</p><% } %>
+  <% reviews.forEach(function(r){ %><div class="card"><b><%= '★'.repeat(r.rating) %><%= '☆'.repeat(5 - r.rating) %></b> <span class="muted">by <%= r.reviewer_name %></span><% if (r.comment) { %><p class="pre"><%= r.comment %></p><% } %></div><% }) %>
+</div>
+<%- include('partials/footer') %>

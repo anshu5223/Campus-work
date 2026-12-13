@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %> · CampusWork</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <meta name="theme-color" content="#0284c7">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="/"><img class="logo" src="/logo.svg" alt=""><b>Campus<span>Work</span></b></a>
+    <nav>
+      <a href="/jobs">Browse jobs</a>
+      <% if (user) { %>
+        <a href="/jobs/new">Post a job</a>
+        <a href="/dashboard">Dashboard</a>
+        <% if (user.role === 'admin') { %><a href="/admin">Admin</a><% } %>
+        <form method="post" action="/logout" class="inline">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <button class="link" type="submit">Log out (<%= user.name.split(' ')[0] %>)</button>
+        </form>
+      <% } else { %>
+        <a href="/login">Log in</a>
+        <a class="btn small" href="/signup">Sign up</a>
+      <% } %>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+<% if (flash) { %><div class="flash <%= flash.type %>"><%= flash.text %></div><% } %>
+<% if (typeof errors !== 'undefined' && errors && errors.length) { %>
+  <div class="flash error"><% errors.forEach(function(e){ %><div><%= e %></div><% }) %></div>
+<% } %>

@@ -1,0 +1,15 @@
+<%- include('partials/header') %>
+<div class="auth">
+<%- include('partials/auth_art', {caption: 'Welcome back to your campus marketplace.'}) %>
+<div>
+  <h1>Log in</h1>
+  <form method="post" action="/login" class="card form">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label>Email <input type="email" name="email" value="<%= form.email || '' %>" required></label>
+    <label>Password <input type="password" name="password" required></label>
+    <button class="btn" type="submit">Log in</button>
+  </form>
+  <p class="muted">New here? <a href="/signup">Create an account</a></p>
+</div>
+</div>
+<%- include('partials/footer') %>

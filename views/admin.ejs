@@ -1,0 +1,41 @@
+<%- include('partials/header') %>
+<h1>Admin</h1>
+<div class="stats big">
+  <div><b><%= totals.users %></b> users</div>
+  <div><b><%= totals.jobs %></b> jobs</div>
+  <div><b><%= totals.completed %></b> completed</div>
+  <div><b><%= inr(totals.gmv) %></b> volume</div>
+  <div><b><%= inr(totals.fees) %></b> fees earned</div>
+</div>
+
+<h2>Badge requests (<%= pendingBadges.length %>)</h2>
+<% if (!pendingBadges.length) { %><p class="muted">Nothing to review.</p><% } %>
+<% pendingBadges.forEach(function(b){ %>
+  <div class="card">
+    <div class="row between"><b><%= b.name %></b> <span class="tag"><%= b.domain %></span></div>
+    <p class="muted small"><%= b.email %></p>
+    <p><a href="<%= b.portfolio_url %>" target="_blank" rel="noopener noreferrer nofollow"><%= b.portfolio_url %></a></p>
+    <% if (b.note) { %><p class="pre"><%= b.note %></p><% } %>
+    <form method="post" action="/admin/badges/<%= b.id %>" class="row gap">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <button class="btn small" name="decision" value="approve">Approve</button>
+      <button class="btn small danger" name="decision" value="reject">Reject</button>
+    </form>
+  </div>
+<% }) %>
+
+<h2>Disputes (<%= disputes.length %>)</h2>
+<% if (!disputes.length) { %><p class="muted">No open disputes.</p><% } %>
+<% disputes.forEach(function(j){ %>
+  <div class="card">
+    <div class="row between"><a href="/jobs/<%= j.id %>"><b><%= j.title %></b></a><b><%= inr(j.agreed_price) %></b></div>
+    <p class="muted small">Client <%= j.requester_name %> · Helper <%= j.helper_name %></p>
+    <p class="pre"><%= j.dispute_reason %></p>
+    <form method="post" action="/admin/jobs/<%= j.id %>/resolve" class="row gap">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <button class="btn small" name="decision" value="release">Release to helper</button>
+      <button class="btn small danger" name="decision" value="refund">Refund client</button>
+    </form>
+  </div>
+<% }) %>
+<%- include('partials/footer') %>

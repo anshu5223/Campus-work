@@ -1,0 +1,31 @@
+<%- include('partials/header') %>
+<div class="page-head"><span class="ico-tile solid"><%- include('partials/icon', {name: 'grid'}) %></span><h1>Dashboard</h1></div>
+<div class="stats big">
+  <div><b><%= inr(stats.earned) %></b> earned</div>
+  <div><b><%= stats.completed %></b> jobs completed</div>
+  <div><b><%= stats.avg ? stats.avg + ' ★' : '—' %></b> rating (<%= stats.reviews %>)</div>
+</div>
+
+<h2>My skill badges</h2>
+<% if (!badges.length) { %><p class="muted">No badges yet. <a href="/profile">Request your first badge</a> to start applying for jobs.</p><% } %>
+<div class="row gap wrapx">
+  <% badges.forEach(function(b){ %><span class="tag <%= b.status === 'approved' ? '' : 'gray' %>"><%= b.domain %> · <%= b.status %></span><% }) %>
+</div>
+
+<h2>Jobs I'm working on</h2>
+<% if (!working.length) { %><p class="muted">Nothing yet. <a href="/jobs">Find a job</a>.</p><% } %>
+<div class="grid2"><% working.forEach(function(j){ %>
+  <a class="card job" href="/jobs/<%= j.id %>"><div class="row between"><span class="tag status-<%= j.status %>"><%= j.status.replace('_',' ') %></span><b><%= inr(j.agreed_price) %></b></div><h3><%= j.title %></h3><p class="muted small">Client: <%= j.requester_name %></p></a>
+<% }) %></div>
+
+<h2>My proposals</h2>
+<% if (!applied.length) { %><p class="muted">No pending proposals.</p><% } %>
+<% applied.forEach(function(p){ %><div class="card row between"><a href="/jobs/<%= p.job_id %>"><%= p.title %></a><span class="muted"><%= inr(p.price) %> · <%= p.status %></span></div><% }) %>
+
+<div class="row between"><h2>Jobs I posted</h2><a class="btn small" href="/jobs/new">Post a job</a></div>
+<% if (!posted.length) { %><p class="muted">You haven't posted any jobs.</p><% } %>
+<div class="grid2"><% posted.forEach(function(j){ %>
+  <a class="card job" href="/jobs/<%= j.id %>"><div class="row between"><span class="tag status-<%= j.status %>"><%= j.status.replace('_',' ') %></span><b><%= inr(j.budget) %></b></div><h3><%= j.title %></h3>
+  <p class="muted small"><%= j.pending %> pending proposal<%= j.pending === 1 ? '' : 's' %></p></a>
+<% }) %></div>
+<%- include('partials/footer') %>

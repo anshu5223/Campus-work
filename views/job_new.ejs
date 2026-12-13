@@ -1,0 +1,27 @@
+<%- include('partials/header') %>
+<div class="narrow">
+  <h1>Post a job</h1>
+  <form method="post" action="/jobs" class="card form">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label>Title <input name="title" value="<%= form.title || '' %>" required maxlength="120" placeholder="e.g. Fix login bug in my React project"></label>
+    <label>Category
+      <select name="category" required>
+        <% cfg.CATEGORIES.forEach(function(c){ %><option <%= form.category === c ? 'selected' : '' %>><%= c %></option><% }) %>
+      </select>
+    </label>
+    <label>Type
+      <select name="kind">
+        <option value="project_help" <%= form.kind !== 'startup_work' ? 'selected' : '' %>>Project help (student)</option>
+        <option value="startup_work" <%= form.kind === 'startup_work' ? 'selected' : '' %>>Startup / company work</option>
+      </select>
+    </label>
+    <label>Describe what you need <textarea name="description" rows="6" required maxlength="4000" placeholder="What is the goal? Tech stack? Deliverables? Anything the helper should know?"><%= form.description || '' %></textarea></label>
+    <div class="row gap">
+      <label class="grow">Budget (₹) <input type="number" name="budget" min="<%= cfg.MIN_BUDGET %>" max="<%= cfg.MAX_BUDGET %>" value="<%= form.budget || '' %>" required></label>
+      <label class="grow">Deadline (optional) <input type="date" name="deadline" value="<%= form.deadline || '' %>"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="integrity" <%= form.integrity ? 'checked' : '' %>> This is help, mentoring or a real project. It is <b>not</b> graded work that will be submitted as my own.</label>
+    <button class="btn" type="submit">Post job</button>
+  </form>
+</div>
+<%- include('partials/footer') %>
