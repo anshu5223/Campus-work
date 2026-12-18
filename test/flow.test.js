@@ -2,17 +2,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { boot } = require('./helpers');
 
-// No Razorpay keys: these tests cover the simulated-escrow fallback.
+// No Razorpay keys: these tests cover direct payment (client pays helper directly; no fee, no money ledger).
 const { db, svc, cfg, Client, signup, admin: adminLogin, userId, grantBadge, job: getJob, notes, jobWithProposals } = boot();
 const DAY = 24 * 60 * 60 * 1000;
 const sqlAgo = ms => new Date(Date.now() - ms).toISOString().replace('T', ' ').slice(0, 19);
 
-test('anyone can sign up with a short password and any email, but only college emails can do helper work', async () => {
+test('anyone can sign up with an 8+ character password and any email, but only college emails can do helper work', async () => {
   const c = new Client();
-  const short = await c.post('/signup', { name: 'Eve', email: 'eve@gmail.com', password: '12345', terms: 'on' }, '/signup');
+  const short = await c.post('/signup', { name: 'Eve', email: 'eve@gmail.com', password: '1234567', terms: 'on' }, '/signup');
   assert.equal(short.status, 400);
-  assert.match(short.text, /at least 6 characters/i);
-  const host = await signup('Host Person', 'host@gmail.com', { password: 'abc123' }); // any email, 6-char password
+  assert.match(short.text, /at least 8 characters/i);
+  const host = await signup('Host Person', 'host@gmail.com', { password: 'abcd1234' }); // any email, 8-char password
   const sub = await signup('Sub Domain', 'sd@cs.test.edu'); // subdomains of an allowed domain are fine
   assert.ok(sub);
 
@@ -35,7 +35,7 @@ test('POST without a CSRF token is rejected', async () => {
   assert.equal(res.status, 403);
 });
 
-test('full escrow flow: badge -> job -> hire -> revision -> approve -> review', async () => {
+test('full flow: badge -> job -> hire -> revision -> approve -> review', async () => {
   const alice = await signup('Alice Client', 'alice@test.edu');
   const bob = await signup('Bob Helper', 'bob@test.edu');
   const admin = new Client();
@@ -91,9 +91,11 @@ test('full escrow flow: badge -> job -> hire -> revision -> approve -> review', 
   await alice.post(`/jobs/${jobId}/approve`, {}, `/jobs/${jobId}`);
   job = db.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   assert.equal(job.status, 'completed'); assert.equal(job.escrow_status, 'released');
-  assert.equal(job.fee, 90); assert.equal(job.payout, 810);
-  const ledger = db.prepare('SELECT type, amount FROM transactions WHERE job_id=? ORDER BY id').all(jobId);
-  assert.deepEqual(ledger.map(t => `${t.type}:${t.amount}`), ['escrow_hold:900', 'payout:810', 'platform_fee:90']);
+  // Direct payment: no platform fee, the helper is owed the full price, and no money ledger is written
+  assert.equal(job.fee, 0); assert.equal(job.payout, 900);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM transactions WHERE job_id=?').get(jobId).n, 0);
+  assert.ok(notes('alice@test.edu').some(n => n.type === 'pay_helper' && /pay the helper ₹900 directly/.test(n.body)));
+  assert.ok(notes('bob@test.edu').some(n => n.type === 'released' && /pay you ₹900 directly/.test(n.body)));
 
   // Reviews (one each, no duplicates)
   await alice.post(`/jobs/${jobId}/review`, { rating: 5, comment: 'Great work' }, `/jobs/${jobId}`);
@@ -101,7 +103,7 @@ test('full escrow flow: badge -> job -> hire -> revision -> approve -> review', 
   await bob.post(`/jobs/${jobId}/review`, { rating: 4, comment: 'Clear client' }, `/jobs/${jobId}`);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM reviews').get().n, 2);
   const bobId = db.prepare('SELECT id FROM users WHERE email=?').get('bob@test.edu').id;
-  assert.deepEqual(svc.userStats(bobId), { avg: 5, reviews: 1, completed: 1, earned: 810 });
+  assert.deepEqual(svc.userStats(bobId), { avg: 5, reviews: 1, completed: 1, earned: 900 });
 
   // Pages render for each role
   for (const [c, url] of [[alice, `/jobs/${jobId}`], [bob, '/dashboard'], [bob, '/notifications'], [admin, '/admin'], [new Client(), '/'], [new Client(), '/jobs'], [new Client(), `/u/${bobId}`]]) {
@@ -110,7 +112,7 @@ test('full escrow flow: badge -> job -> hire -> revision -> approve -> review', 
   }
 });
 
-test('dispute flow: admin refund returns escrow to client', async () => {
+test('dispute flow: admin sides with the client, nothing is owed', async () => {
   const carol = await signup('Carol Client', 'carol@test.edu');
   const dave = await signup('Dave Helper', 'dave@test.edu');
   const admin = new Client();
@@ -132,7 +134,8 @@ test('dispute flow: admin refund returns escrow to client', async () => {
   await admin.post(`/admin/jobs/${jobId}/resolve`, { decision: 'refund' }, '/admin');
   const job = db.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   assert.equal(job.status, 'cancelled'); assert.equal(job.escrow_status, 'refunded');
-  assert.ok(db.prepare("SELECT 1 FROM transactions WHERE job_id=? AND type='refund' AND amount=800").get(jobId));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM transactions WHERE job_id=?').get(jobId).n, 0);
+  assert.ok(notes('carol@test.edu').some(n => /don't owe the helper anything/.test(n.body)));
 });
 
 test('wrong password and unknown routes are handled', async () => {
@@ -144,13 +147,24 @@ test('wrong password and unknown routes are handled', async () => {
   assert.equal((await c.req('GET', '/dashboard')).status, 302); // login required
 });
 
-test('simulated escrow is used when no Razorpay keys are set', async () => {
+test('direct payment is used when no Razorpay keys are set, and the site says so', async () => {
   assert.equal(require('../payments').isEnabled(), false);
   const home = await new Client().get('/');
-  assert.match(home.text, /payments are simulated/);
+  assert.match(home.text, /pay helpers directly/);
+  assert.doesNotMatch(home.text, /simulated|MVP|escrow-protected/i);
 });
 
-test('auto-release: payment goes to the helper 3 days after delivery if the client does not respond', async () => {
+test('health check and persistent sessions', async () => {
+  const h = await new Client().get('/healthz');
+  assert.equal(h.status, 200);
+  const c = await signup('Sess Ion', 'session-test@test.edu');
+  assert.ok(db.prepare('SELECT COUNT(*) n FROM sessions').get().n >= 1, 'sessions are stored in the database');
+  assert.equal((await c.req('GET', '/dashboard')).status, 200);
+  await c.post('/logout', {}, '/');
+  assert.equal((await c.req('GET', '/dashboard')).status, 302, 'logout ends the session');
+});
+
+test('auto-approve: work is approved 3 days after delivery if the client does not respond', async () => {
   const client = await signup('Ira Client', 'ira@test.edu');
   const helper = await signup('Jai Helper', 'jai@test.edu');
   grantBadge('jai@test.edu', 'Graphic Design');
@@ -162,26 +176,24 @@ test('auto-release: payment goes to the helper 3 days after delivery if the clie
   assert.ok(j.submitted_at, 'delivery time is recorded');
 
   // The job page tells both sides when the auto-release happens
-  assert.match((await client.get(`/jobs/${jobId}`)).text, /released to the helper automatically/);
-  assert.match((await helper.get(`/jobs/${jobId}`)).text, /released automatically/);
+  assert.match((await client.get(`/jobs/${jobId}`)).text, /approved automatically and you owe the helper/);
+  assert.match((await helper.get(`/jobs/${jobId}`)).text, /your work is approved automatically/);
 
   // 2 days later: nothing happens yet
   db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(2 * DAY), jobId);
   assert.equal(svc.autoReleaseDue(), 0);
   assert.equal(getJob(jobId).status, 'submitted');
 
-  // Just past 3 days: released, with the normal fee split, exactly once
+  // Just past 3 days: approved exactly once; the helper is owed the full price
   db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(3 * DAY + 60 * 1000), jobId);
   assert.equal(svc.autoReleaseDue(), 1);
   assert.equal(svc.autoReleaseDue(), 0);
   const done = getJob(jobId);
   assert.equal(done.status, 'completed'); assert.equal(done.escrow_status, 'released'); assert.equal(done.auto_released, 1);
-  assert.equal(done.fee, 100); assert.equal(done.payout, 900);
-  const ledger = db.prepare('SELECT type, amount FROM transactions WHERE job_id=? ORDER BY id').all(jobId);
-  assert.deepEqual(ledger.map(t => `${t.type}:${t.amount}`), ['escrow_hold:1000', 'payout:900', 'platform_fee:100']);
+  assert.equal(done.fee, 0); assert.equal(done.payout, 1000);
   assert.ok(notes('jai@test.edu').some(n => n.type === 'released' && /did not respond/.test(n.body)));
   assert.ok(notes('ira@test.edu').some(n => n.type === 'released' && /auto-approved/.test(n.body)));
-  assert.match((await client.get(`/jobs/${jobId}`)).text, /auto-released/);
+  assert.match((await client.get(`/jobs/${jobId}`)).text, /auto-approved/);
 });
 
 test('auto-release: a revision restarts the clock, and a late revision request is too late', async () => {
@@ -241,7 +253,7 @@ test('notifications: each step notifies the other side; open and mark-all-read w
   await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'done' }, `/jobs/${jobId}`);
   assert.ok(notes('oz@test.edu').some(n => n.type === 'delivered' && /3 days/.test(n.body)));
   await client.post(`/jobs/${jobId}/approve`, {}, `/jobs/${jobId}`);
-  assert.ok(notes('pia@test.edu').some(n => n.type === 'released' && /₹720/.test(n.body)));
+  assert.ok(notes('pia@test.edu').some(n => n.type === 'released' && /₹800/.test(n.body)));
   await client.post(`/jobs/${jobId}/review`, { rating: 5 }, `/jobs/${jobId}`);
   assert.ok(notes('pia@test.edu').some(n => n.type === 'review'));
 

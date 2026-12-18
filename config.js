@@ -19,7 +19,7 @@ const config = {
     .split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
   // Anyone can sign up with any email and post jobs. Only a college email (above) lets you apply for jobs
   // or request skill badges. That keeps the student trust layer without making hosts jump through hoops.
-  PASSWORD_MIN: num(process.env.PASSWORD_MIN, 6),
+  PASSWORD_MIN: num(process.env.PASSWORD_MIN, 8),
   // For local testing only: treat every email as a college email.
   DEV_ALLOW_ANY_EMAIL: process.env.DEV_ALLOW_ANY_EMAIL === '1',
 
@@ -36,7 +36,7 @@ const config = {
   // delivery, the escrow is released to the helper automatically.
   AUTO_RELEASE_DAYS: num(process.env.AUTO_RELEASE_DAYS, 3),
 
-  // Razorpay (test mode). Leave the key id/secret empty to keep the simulated escrow.
+  // Razorpay escrow. Leave the key id/secret empty for direct payment (client pays the helper by UPI/cash).
   RAZORPAY_KEY_ID: (process.env.RAZORPAY_KEY_ID || '').trim(),
   RAZORPAY_KEY_SECRET: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
   RAZORPAY_WEBHOOK_SECRET: (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim(),
@@ -89,6 +89,20 @@ const config = {
     /\bgraded\b.*\b(do it for me|complete for me)\b/i,
   ],
 };
+
+// Refuse to run publicly with settings that are only safe on your own computer.
+if (process.env.NODE_ENV === 'production') {
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
+    throw new Error('SESSION_SECRET must be set to a random string of 32+ characters in production.');
+  }
+  if (config.ADMIN_EMAIL && config.ADMIN_PASSWORD.length < 10) {
+    throw new Error('ADMIN_PASSWORD must be at least 10 characters in production.');
+  }
+  if (config.DEV_ALLOW_ANY_EMAIL) {
+    console.warn('Ignoring DEV_ALLOW_ANY_EMAIL in production: only college emails can do helper work.');
+    config.DEV_ALLOW_ANY_EMAIL = false;
+  }
+}
 
 if (config.RAZORPAY_KEY_ID.startsWith('rzp_live_') && !config.RAZORPAY_ALLOW_LIVE) {
   throw new Error('RAZORPAY_KEY_ID is a live key. CampusWork runs Razorpay in test mode only; use an rzp_test_ key '

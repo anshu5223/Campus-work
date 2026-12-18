@@ -1,12 +1,11 @@
 {
   "name": "campuswork",
   "version": "1.0.0",
-  "description": "Student-to-student and student-to-startup work marketplace (MVP)",
+  "description": "Campus marketplace where verified students help other students and student-run startups",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "seed": "node seed.js",
     "test": "node --test test/*.test.js"
   },
   "keywords": [],

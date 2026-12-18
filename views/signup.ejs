@@ -8,9 +8,9 @@
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <label>Full name <input name="name" value="<%= form.name || '' %>" required maxlength="60"></label>
     <label>Email <input type="email" name="email" value="<%= form.email || '' %>" required></label>
-    <label>College / branch <input name="college" value="<%= form.college || '' %>" placeholder="e.g. IIT Ropar, CSE 2nd year" maxlength="100"></label>
+    <label>College / branch <input name="college" value="<%= form.college || '' %>" placeholder="e.g. CSE, 2nd year" maxlength="100"></label>
     <label>Password (<%= cfg.PASSWORD_MIN %>+ characters) <input type="password" name="password" required minlength="<%= cfg.PASSWORD_MIN %>"></label>
-    <label>Referral code <span class="muted small">(optional)</span> <input name="ref" value="<%= form.ref || '' %>" maxlength="20" autocomplete="off" placeholder="e.g. ASHA7K2Q"></label>
+    <label>Referral code <span class="muted small">(optional)</span> <input name="ref" value="<%= form.ref || '' %>" maxlength="20" autocomplete="off"></label>
     <label class="check"><input type="checkbox" name="terms"> I will not use CampusWork to buy or sell graded work to be submitted as someone else's own.</label>
     <button class="btn" type="submit">Sign up</button>
   </form>

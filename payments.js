@@ -1,6 +1,6 @@
 // Thin Razorpay client (Orders API + signature checks). No SDK needed: fetch + crypto are built into Node.
 // When RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are not set, isEnabled() is false and the app falls back
-// to the simulated escrow in services.js.
+// to direct payment in services.js (the client pays the helper themselves after approval).
 // Docs: https://razorpay.com/docs/payments/server-integration/nodejs/
 const crypto = require('crypto');
 const cfg = require('./config');

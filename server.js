@@ -9,6 +9,7 @@ const cfg = require('./config');
 const svc = require('./services');
 const skillcheck = require('./skillcheck');
 const gateway = require('./payments');
+const SqliteStore = require('./sessionstore');
 
 const app = express();
 app.set('view engine', 'ejs');
@@ -43,7 +44,14 @@ app.post('/webhooks/razorpay', express.raw({ type: () => true, limit: '1mb' }), 
   res.json({ ok: true });
 });
 
+// Health check for the hosting platform (Render pings this to know the app is up).
+app.get('/healthz', (req, res) => {
+  db.prepare('SELECT 1').get();
+  res.json({ ok: true });
+});
+
 app.use(session({
+  store: new SqliteStore(),
   secret: cfg.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
@@ -61,6 +69,7 @@ app.use((req, res, next) => {
   if (req.session.userId && !res.locals.user) delete req.session.userId; // user was deleted
   res.locals.unread = res.locals.user ? svc.unreadCount(res.locals.user.id) : 0;
   res.locals.paymentsLive = gateway.isEnabled();
+  res.locals.paymentsTestMode = gateway.isEnabled() && gateway.isTestMode();
   res.locals.flash = req.session.flash || null;
   delete req.session.flash;
   res.locals.inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
@@ -225,6 +234,7 @@ app.get('/jobs/:id', (req, res) => {
     title: job.title, job, isOwner, isHelper,
     autoReleaseAt: svc.autoReleaseAt(job),
     payment: canSeeMoney ? svc.paidPaymentForJob(job.id) : null,
+    paidOnline: !!svc.paidPaymentForJob(job.id), // money held by CampusWork (Razorpay) vs paid directly
     proposals: (isOwner ? proposals : proposals.filter(p => me && p.helper_id === me.id)),
     proposalCount: proposals.length, myProposal, messages, reviews, myReview, canApply, hasBadge, myFit,
   });
@@ -236,7 +246,7 @@ app.post('/jobs/:id/proposals', requireLogin, act(req => {
 }, req => '/jobs/' + req.params.id));
 
 // Hire. With Razorpay keys: create an order and send the client to checkout; the helper is hired
-// once the payment is verified. Without keys: the simulated escrow hires immediately.
+// once the payment is verified. Without keys: direct payment, the helper is hired immediately.
 app.post('/proposals/:id/reject', requireLogin, act(req => {
   const jobId = svc.rejectProposal(res_user(req).id, +req.params.id);
   flash(req, 'ok', 'Proposal rejected. The helper has been notified.');
@@ -253,7 +263,7 @@ app.post('/proposals/:id/accept', requireLogin, async (req, res, next) => {
     }
     svc.acceptProposal(me.id, +req.params.id);
     const p = db.prepare('SELECT job_id FROM proposals WHERE id = ?').get(req.params.id);
-    flash(req, 'ok', 'Helper hired. Payment is now held in escrow (simulated: no Razorpay keys configured).');
+    flash(req, 'ok', 'Helper hired. You pay them directly (UPI or cash) once you approve the work.');
     res.redirect('/jobs/' + p.job_id);
   } catch (e) {
     if (e instanceof svc.RuleError) { flash(req, 'error', e.message); return res.redirect(back); }
@@ -300,9 +310,16 @@ app.post('/payments/verify', requireLogin, (req, res) => {
 });
 
 app.post('/jobs/:id/submit', requireLogin, act(req => { svc.submitWork(res_user(req).id, +req.params.id, req.body); flash(req, 'ok', 'Work submitted. Waiting for the client to review.'); }, req => '/jobs/' + req.params.id));
-app.post('/jobs/:id/approve', requireLogin, act(req => { svc.approveWork(res_user(req).id, +req.params.id); flash(req, 'ok', 'Approved. Payment released to the helper. Please leave a review.'); }, req => '/jobs/' + req.params.id));
+app.post('/jobs/:id/approve', requireLogin, act(req => {
+  svc.approveWork(res_user(req).id, +req.params.id);
+  flash(req, 'ok', svc.paidPaymentForJob(+req.params.id)
+    ? 'Approved. Payment released to the helper. Please leave a review.'
+    : 'Approved. Please pay the helper the agreed price directly now, then leave a review.');
+}, req => '/jobs/' + req.params.id));
 app.post('/jobs/:id/revision', requireLogin, act(req => { svc.requestRevision(res_user(req).id, +req.params.id, req.body.note); flash(req, 'ok', 'Revision requested.'); }, req => '/jobs/' + req.params.id));
-app.post('/jobs/:id/dispute', requireLogin, act(req => { svc.openDispute(res_user(req).id, +req.params.id, req.body.reason); flash(req, 'ok', 'Dispute opened. An admin will review it. Money stays in escrow meanwhile.'); }, req => '/jobs/' + req.params.id));
+app.post('/jobs/:id/dispute', requireLogin, act(req => { svc.openDispute(res_user(req).id, +req.params.id, req.body.reason); flash(req, 'ok', svc.paidPaymentForJob(+req.params.id)
+  ? 'Dispute opened. An admin will review it. Money stays in escrow meanwhile.'
+  : 'Dispute opened. An admin will review it. Hold off on any payment until it is decided.'); }, req => '/jobs/' + req.params.id));
 app.post('/jobs/:id/cancel', requireLogin, act(req => { svc.cancelOpenJob(res_user(req).id, +req.params.id); flash(req, 'ok', 'Job cancelled.'); }, '/dashboard'));
 app.post('/jobs/:id/messages', requireLogin, act(req => { svc.postMessage(res_user(req).id, +req.params.id, req.body.body); }, req => '/jobs/' + req.params.id + '#chat'));
 app.post('/jobs/:id/review', requireLogin, act(req => { svc.addReview(res_user(req).id, +req.params.id, req.body); flash(req, 'ok', 'Thanks for the review.'); }, req => '/jobs/' + req.params.id));
@@ -365,7 +382,8 @@ app.post('/badges', requireLogin, act(req => {
 // ---------- admin ----------
 app.get('/admin', requireAdmin, (req, res) => {
   const pendingBadges = db.prepare(`SELECT b.*, u.name, u.email FROM badges b JOIN users u ON u.id = b.user_id WHERE b.status='pending' ORDER BY b.id`).all();
-  const disputes = db.prepare(`SELECT j.*, r.name AS requester_name, h.name AS helper_name FROM jobs j
+  const disputes = db.prepare(`SELECT j.*, r.name AS requester_name, h.name AS helper_name,
+      EXISTS (SELECT 1 FROM payments p WHERE p.job_id = j.id AND p.status = 'paid') AS paid_online FROM jobs j
       JOIN users r ON r.id=j.requester_id LEFT JOIN users h ON h.id=j.helper_id WHERE j.status='disputed' ORDER BY j.id`).all();
   const totals = {
     users: db.prepare('SELECT COUNT(*) n FROM users').get().n,
@@ -430,7 +448,7 @@ if (require.main === module) {
     console.log(`Payments: Razorpay ${gateway.isTestMode() ? 'TEST' : 'LIVE'} mode.`
       + (gateway.webhookEnabled() ? '' : ' Set RAZORPAY_WEBHOOK_SECRET to receive webhooks.'));
   } else {
-    console.log('Payments: simulated escrow (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to use Razorpay).');
+    console.log('Payments: direct (clients pay helpers by UPI/cash after approval; set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET for escrow).');
   }
   runAutoRelease();
   setInterval(runAutoRelease, 15 * 60 * 1000);

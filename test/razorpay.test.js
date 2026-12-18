@@ -120,7 +120,7 @@ test('hiring goes through Razorpay checkout; the payment signature is verified',
   job = getJob(jobId);
   assert.equal(job.status, 'completed'); assert.equal(job.payout, 810);
   assert.deepEqual(ledger(jobId), ['escrow_hold:900', 'payout:810', 'platform_fee:90']);
-  assert.match((await new Client().get('/')).text, /payments via Razorpay \(test mode\)/);
+  assert.match((await new Client().get('/')).text, /Razorpay test mode: no real money moves/);
 });
 
 test('webhook: confirms payment on its own, rejects bad signatures, flags late payments for refund', async () => {

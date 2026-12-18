@@ -1,9 +1,9 @@
 <%- include('partials/header') %>
 <section class="hero">
   <div>
-    <span class="eyebrow"><%- include('partials/icon', {name: 'shield'}) %> Verified students · escrow-protected</span>
+    <span class="eyebrow"><%- include('partials/icon', {name: 'shield'}) %> Verified students · <%= paymentsLive ? 'escrow-protected' : 'no platform fees' %></span>
     <h1>Verified students helping students and startups, <em>paid fairly.</em></h1>
-    <p>Get project help, design, video, bug fixes and more from skill-verified students in your college. Earn money for your skills, with escrow protecting both sides.</p>
+    <p>Get project help, design, video, bug fixes and more from skill-verified students in your college. Earn money for your skills<%= paymentsLive ? ', with escrow protecting both sides' : ': agree a price, deliver, get paid' %>.</p>
     <div class="row gap wrapx">
       <a class="btn" href="/jobs/new"><%- include('partials/icon', {name: 'plus'}) %> Post a job</a>
       <a class="btn ghost" href="/jobs"><%- include('partials/icon', {name: 'search'}) %> Find work</a>
@@ -18,7 +18,7 @@
 
 <section class="grid3">
   <div class="card step"><span class="num">1</span><span class="ico-tile"><%- include('partials/icon', {name: 'edit'}) %></span><h3>Post or browse</h3><p class="muted">Describe the help you need, or apply to jobs in the skills you are verified in.</p></div>
-  <div class="card step"><span class="num">2</span><span class="ico-tile"><%- include('partials/icon', {name: 'shield'}) %></span><h3>Hire with escrow</h3><p class="muted">The client's money is held safely until the work is delivered and approved.</p></div>
+  <div class="card step"><span class="num">2</span><span class="ico-tile"><%- include('partials/icon', {name: 'shield'}) %></span><% if (paymentsLive) { %><h3>Hire with escrow</h3><p class="muted">The client's money is held safely until the work is delivered and approved.</p><% } else { %><h3>Hire &amp; get it done</h3><p class="muted">Agree a price, chat, and get the work delivered. Ask for revisions; pay the helper directly once you approve.</p><% } %></div>
   <div class="card step"><span class="num">3</span><span class="ico-tile"><%- include('partials/icon', {name: 'star'}) %></span><h3>Review &amp; build a profile</h3><p class="muted">Every finished job adds ratings and a verified work history to your profile.</p></div>
 </section>
 
@@ -42,7 +42,7 @@
   <ul>
     <li><%- include('partials/icon', {name: 'check'}) %><span>Help, mentoring, and real projects only. <b>No graded assignments, exams or lab reports</b> done for someone to submit as their own.</span></li>
     <li><%- include('partials/icon', {name: 'check'}) %><span>Only verified college students can join. Skills are checked with portfolio review before you can apply.</span></li>
-    <li><%- include('partials/icon', {name: 'check'}) %><span>Keep payments on CampusWork so escrow and reviews protect you.</span></li>
+    <li><%- include('partials/icon', {name: 'check'}) %><span><%= paymentsLive ? 'Keep payments on CampusWork so escrow and reviews protect you.' : 'Keep hiring and delivery on CampusWork so disputes and reviews protect you. Pay only after you approve the work.' %></span></li>
   </ul>
 </section>
 <%- include('partials/footer') %>

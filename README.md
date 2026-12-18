@@ -1,62 +1,68 @@
-# CampusWork (MVP)
+# CampusWork
 
-A marketplace where verified college students help other students and student-run startups,
-with skill badges, simulated escrow, revisions, disputes and reviews.
+A campus marketplace where verified college students help other students and student-run startups,
+with skill badges, revisions, disputes and reviews.
 
-## Run it (5 minutes)
+## Put it online (Render)
 
-Needs Node.js **22.13 or newer** (install the current LTS from https://nodejs.org). SQLite is built into Node, so there is nothing else to install. You may see an "ExperimentalWarning: SQLite" line on start; it is harmless.
+1. Push this repo to GitHub.
+2. In Render: **New → Blueprint**, pick the repo. `render.yaml` sets up the web service, a 1 GB persistent disk for
+   the database, a random `SESSION_SECRET` and `ALLOWED_DOMAINS=iitrpr.ac.in`.
+3. Render asks for `ADMIN_EMAIL` and `ADMIN_PASSWORD` (10+ characters). That account is created on first start;
+   log in with it and open `/admin` to approve skill badges and settle disputes.
+4. Share the `https://….onrender.com` link (or add your own domain in Render → Settings → Custom Domains).
+
+The disk needs Render's paid Starter instance. On the free plan the database is wiped on every deploy.
+Back up `/var/data/campuswork.db` regularly (Render → Disks → Snapshots are taken daily).
+
+Production safety checks: the app refuses to start with `NODE_ENV=production` unless `SESSION_SECRET` is 32+ characters
+and the admin password is 10+ characters, and it ignores `DEV_ALLOW_ANY_EMAIL`. Sessions are stored in the database,
+so redeploys don't log people out.
+
+## Run it on your computer
+
+Needs Node.js **22.13 or newer** (https://nodejs.org). SQLite is built into Node, so there is nothing else to install.
 
 ```bash
 npm install
-npm run seed        # optional: demo users and jobs (password for all: password123)
 npm start           # http://localhost:3000
+npm test
 ```
-
-Demo logins after seeding: `admin@demo.test`, `asha@demo.test` (has badges), `ravi@demo.test`, `meera@demo.test`.
-
-To sign up with a real email locally, either set your college domain or allow any email while testing:
-
-```bash
-ALLOWED_DOMAINS=iitrpr.ac.in npm start
-DEV_ALLOW_ANY_EMAIL=1 npm start          # testing only
-```
-
-Create your own admin account by setting `ADMIN_EMAIL` and `ADMIN_PASSWORD` when starting (see `.env.example`).
-Tip for day one, when nobody has a badge yet: `REQUIRE_BADGE=0 npm start`.
-
-Run the tests: `npm test`
 
 Settings can go in a `.env` file (copy `.env.example`); it is loaded automatically and real environment variables win.
+Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` there to get an admin account. To try helper features without a college
+email, add `DEV_ALLOW_ANY_EMAIL=1` (local only). Tip for the first days, when nobody has a badge yet: `REQUIRE_BADGE=0`.
 
-## Payments: Razorpay (test mode) or simulated
+## Payments: direct by default, Razorpay optional
 
-With no keys set, CampusWork keeps the **simulated escrow** (a database status plus a ledger). To use Razorpay:
+**Direct (default, no keys set).** CampusWork never touches money. When the client hires, the agreed price is recorded;
+once they approve the work, they pay the helper directly by UPI or cash, and both get a notification saying so.
+There is no platform fee in this mode, and disputes decide whether the client owes the helper.
 
-1. In the Razorpay Dashboard switch to **Test Mode**, create API keys, and put them in `.env` as
-   `RAZORPAY_KEY_ID` (`rzp_test_…`) and `RAZORPAY_KEY_SECRET`. Live keys are refused unless `RAZORPAY_ALLOW_LIVE=1`.
+**Razorpay escrow (optional).** With keys set, CampusWork collects the payment, holds it until approval and takes
+`FEE_PERCENT`. Paying helpers out is still manual (see below), so only switch this on once that is sorted.
+
+1. In the Razorpay Dashboard create API keys and put them in the environment as
+   `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Live keys are refused unless `RAZORPAY_ALLOW_LIVE=1`.
 2. Add a webhook (Account & Settings → Webhooks) pointing to `https://<your-host>/webhooks/razorpay` with the events
    `payment.captured`, `order.paid` and `payment.failed`, and set the same secret as `RAZORPAY_WEBHOOK_SECRET`.
-   For local testing expose your port with a tunnel (e.g. `ngrok http 3000`). Keep **automatic capture** on (the default).
-3. Restart. The log says `Payments: Razorpay TEST mode`.
+3. Restart. The log says `Payments: Razorpay TEST mode` (or LIVE).
 
-Flow: **Hire & pay** creates a Razorpay order (`POST /proposals/:id/accept`) → Razorpay Checkout → the browser posts the
-result to `/payments/verify`, where the signature is checked → the helper is hired and the money is marked held.
-The webhook confirms the same payment server-to-server (for when the browser closes early). Both paths are idempotent.
-A payment that arrives after the job was closed, or a dispute decided for the client, is listed under
+Flow: **Hire & pay** creates a Razorpay order → Razorpay Checkout → the browser posts the result to `/payments/verify`,
+where the signature is checked → the helper is hired and the money is marked held. The webhook confirms the same payment
+server-to-server. A payment that arrives after the job was closed, or a dispute decided for the client, is listed under
 **Razorpay refunds to process** in `/admin`. Refund it in the Razorpay Dashboard, then click *Mark refunded*.
-Test payments: UPI `success@razorpay` or a [test card](https://razorpay.com/docs/payments/payments/test-card-details/).
 
 ## How the flow works
 
-1. **Sign up** with any email and a 6+ character password (`PASSWORD_MIN`). Posting jobs works with any email; applying for jobs and requesting badges needs a college email (domain allow-list in `config.js`).
+1. **Sign up** with any email and an 8+ character password (`PASSWORD_MIN`). Posting jobs works with any email; applying for jobs and requesting badges needs a college email (domain allow-list in `config.js`).
 2. **Request a skill badge** (portfolio link). An **admin approves** it in `/admin`.
 3. A client **posts a job** (project help or startup work). A confirmation box and a keyword screen discourage graded-work requests.
-4. Badged helpers **send proposals**. The client **hires one**, which moves the price into **escrow**.
-5. Helper **submits work**. Client **approves** (money released, 10% fee) or **requests a revision** (2 free by default).
-   If the client does none of approve / revise / dispute within **3 days** (`AUTO_RELEASE_DAYS`), the payment is
-   **released automatically**. The server checks every 15 minutes and whenever the job page is opened.
-6. Either side can **open a dispute**. An admin decides: release to helper or refund client.
+4. Badged helpers **send proposals**. The client **hires one** at the agreed price (with Razorpay: paid into **escrow**).
+5. Helper **submits work**. Client **approves** (then pays the helper directly; with Razorpay: money released, minus the fee)
+   or **requests a revision** (2 free by default). If the client does none of approve / revise / dispute within **3 days**
+   (`AUTO_RELEASE_DAYS`), the work is **approved automatically**. The server checks every 15 minutes and whenever the job page is opened.
+6. Either side can **open a dispute**. An admin decides for the helper (client pays) or for the client (nothing owed / refund).
 7. Both sides **leave reviews**; profiles show badges, rating and completed jobs.
 
 Every step creates an **in-app notification** (bell in the header, `/notifications`). Each user has a **referral code**
@@ -67,26 +73,27 @@ completes a first job. There is no referral reward yet; that is a product decisi
 
 | File | What it does |
 |---|---|
-| `server.js` | Express app, routes, sessions, CSRF protection |
-| `services.js` | All business rules (jobs, escrow, payments, auto-release, disputes, reviews, notifications, referrals). Start here to change behaviour |
+| `server.js` | Express app, routes, sessions, CSRF protection, `/healthz` |
+| `sessionstore.js` | Keeps login sessions in SQLite so restarts don't log people out |
+| `render.yaml` | Render deploy config (web service + persistent disk) |
+| `services.js` | All business rules (jobs, payments, auto-release, disputes, reviews, notifications, referrals). Start here to change behaviour |
 | `payments.js` | Razorpay client: create order, verify checkout and webhook signatures |
 | `db.js` | SQLite schema (users, badges, jobs, proposals, messages, reviews, transactions, payments, notifications) + migrations |
 | `config.js` | Fees, categories, allowed email domains, limits |
 | `views/` | EJS page templates; `public/style.css` styling |
-| `test/flow.test.js` | End-to-end tests of the whole flow (simulated escrow) |
+| `test/flow.test.js` | End-to-end tests of the whole flow (direct payment) |
 | `test/razorpay.test.js` | Razorpay flow against a local mock of the Orders API |
 
-## What is NOT real yet (do these before real users and real money)
+## Known limits (worth fixing as usage grows)
 
-- **Only collection is real (test mode).** Razorpay collects the client's payment, but **paying helpers is not
-  automated**: `releaseEscrow` only writes the ledger. Payouts need Razorpay Route or RazorpayX (plus helper KYC).
-  Refunds are flagged for an admin to do by hand in the Dashboard. Check the gateway's rules for holding and paying
-  out third-party money, plus GST and KYC requirements, before going live.
-- **Email is not verified.** Anyone who can type a college address can sign up. Add an email OTP / magic link
-  before launch (e.g. via Resend, SendGrid or your college SMTP).
-- **Sessions are in memory** and the database is a local SQLite file. For deployment use a persistent session
-  store and move to Postgres (Supabase / Neon) or keep SQLite on a persistent disk with backups.
-- **Set `SESSION_SECRET`** to a long random value and run behind HTTPS with `NODE_ENV=production`.
+- **Razorpay payouts are manual.** If you turn Razorpay on, it collects the client's payment, but paying helpers is
+  not automated: `releaseEscrow` only writes the ledger. Payouts need Razorpay Route or RazorpayX (plus helper KYC).
+  Check the gateway's rules for holding third-party money, GST and KYC before using live keys.
+- **Direct payments rely on trust.** CampusWork can't force a client to pay after approving; reviews and admin
+  moderation are the safeguard.
+- **Email is not verified.** Anyone who can type a college address can sign up and act as a helper. Add an email
+  OTP / magic link (e.g. via Resend, SendGrid or your college SMTP) as the next step.
+- **One server, SQLite.** Fine for a campus; for much more traffic move to Postgres.
 - **Graded-work screening is only a keyword filter.** Real enforcement is moderation: review reports,
   ban repeat offenders, and agree the policy with your college.
 - Notifications are in-app only (no email / WhatsApp yet). No file uploads, password reset or rate limiting beyond login attempts yet.
@@ -110,8 +117,6 @@ on `/admin` (score out of 100, level 1-5, reasons and concerns). It is a suggest
 - Only Web Development, App Development and Bug Fixing can be read automatically, and only from a GitHub link. Everything else goes to a human with a "manual review" note.
 - `SKILLCHECK_AUTO_APPROVE=1` (off by default) approves clear "approve" suggestions without waiting. Nothing is ever rejected automatically.
 - Later: once many jobs are completed, train a small model on real outcomes (reviews, disputes) instead of the fixed rules.
-
-Demo users from `npm run seed` use `@demo.test` emails, so start the app with `DEV_ALLOW_ANY_EMAIL=1` if you want them to apply for jobs.
 
 ## Job difficulty and helper level
 

@@ -1,0 +1,32 @@
+# Render Blueprint: Render Dashboard -> New -> Blueprint -> pick this repo.
+# The persistent disk keeps the SQLite database (users, jobs, sessions) across deploys and restarts.
+# Disks need a paid instance (Starter); on the free plan the database would be wiped on every deploy.
+services:
+  - type: web
+    name: campuswork
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: campuswork-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: DB_FILE
+        value: /var/data/campuswork.db
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ALLOWED_DOMAINS
+        value: iitrpr.ac.in
+      # Your admin login. Render asks for these when you create the Blueprint.
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false

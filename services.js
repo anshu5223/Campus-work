@@ -3,6 +3,10 @@ const crypto = require('crypto');
 const db = require('./db');
 const cfg = require('./config');
 const gateway = require('./payments');
+// Online = Razorpay keys are set and CampusWork really holds the money. Otherwise students pay each
+// other directly (UPI/cash) after the work is approved: CampusWork records the agreed price but never
+// touches the money, so it takes no fee and keeps no money ledger.
+const online = () => gateway.isEnabled();
 
 class RuleError extends Error {}
 const fail = msg => { throw new RuleError(msg); };
@@ -208,9 +212,14 @@ function hire(p, job) {
   db.prepare("UPDATE proposals SET status = 'rejected' WHERE job_id = ? AND id != ?").run(job.id, p.id);
   db.prepare(`UPDATE jobs SET status='in_progress', helper_id=?, agreed_price=?, escrow_status='held',
               updated_at=datetime('now') WHERE id=?`).run(p.helper_id, p.price, job.id);
-  db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,?, 'escrow_hold', ?)")
-    .run(job.id, job.requester_id, p.price);
-  notify(p.helper_id, 'hired', `You were hired for "${job.title}" at ₹${p.price}. The payment is held in escrow. You can start now.`, `/jobs/${job.id}`);
+  if (online()) {
+    db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,?, 'escrow_hold', ?)")
+      .run(job.id, job.requester_id, p.price);
+  }
+  notify(p.helper_id, 'hired', online()
+    ? `You were hired for "${job.title}" at ₹${p.price}. The payment is held in escrow. You can start now.`
+    : `You were hired for "${job.title}" at ₹${p.price}. The client pays you directly once they approve your work. You can start now.`,
+  `/jobs/${job.id}`);
   for (const o of others) notify(o.helper_id, 'proposal_closed', `The client hired someone else for "${job.title}".`, `/jobs/${job.id}`);
 }
 
@@ -222,7 +231,7 @@ function rejectProposal(requesterId, proposalId) {
   return job.id;
 }
 
-// Simulated escrow: used only when Razorpay keys are not configured.
+// Direct payment: used when Razorpay keys are not configured. Hiring only records the agreed price.
 const acceptProposal = db.transaction((requesterId, proposalId) => {
   if (gateway.isEnabled()) fail('Online payment is required to hire. Use the "Hire & pay" button.');
   const { p, job } = loadHire(requesterId, proposalId);
@@ -298,7 +307,7 @@ function submitWork(helperId, jobId, f) {
               updated_at=datetime('now') WHERE id=?`)
     .run(text.slice(0, 3000), url.slice(0, 500), jobId);
   notify(job.requester_id, 'delivered',
-    `Work delivered for "${job.title}". Approve it or ask for changes within ${cfg.AUTO_RELEASE_DAYS} days, otherwise the payment is released automatically.`,
+    `Work delivered for "${job.title}". Approve it or ask for changes within ${cfg.AUTO_RELEASE_DAYS} days, otherwise it is approved automatically${online() ? ' and the payment is released' : ''}.`,
     `/jobs/${job.id}`);
 }
 
@@ -311,21 +320,32 @@ const approveWork = db.transaction((requesterId, jobId) => {
 
 // how: 'client' (approved) | 'admin' (dispute decision) | 'auto' (client did not respond)
 function releaseEscrow(job, how) {
-  const fee = Math.round(job.agreed_price * cfg.FEE_PERCENT / 100);
+  // Only money CampusWork actually holds (a Razorpay payment) can carry a fee or be "released".
+  const paidOnline = !!paidPaymentForJob(job.id);
+  const fee = paidOnline ? Math.round(job.agreed_price * cfg.FEE_PERCENT / 100) : 0;
   const payout = job.agreed_price - fee;
   db.prepare(`UPDATE jobs SET status='completed', escrow_status='released', fee=?, payout=?, auto_released=?,
               updated_at=datetime('now') WHERE id=?`).run(fee, payout, how === 'auto' ? 1 : 0, job.id);
-  db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,?, 'payout', ?)")
-    .run(job.id, job.helper_id, payout);
-  db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,NULL, 'platform_fee', ?)")
-    .run(job.id, fee);
+  if (paidOnline) {
+    db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,?, 'payout', ?)")
+      .run(job.id, job.helper_id, payout);
+    db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,NULL, 'platform_fee', ?)")
+      .run(job.id, fee);
+  }
 
   const link = `/jobs/${job.id}`;
   const why = { client: 'The client approved your work', admin: 'An admin resolved the dispute in your favour',
     auto: `The client did not respond within ${cfg.AUTO_RELEASE_DAYS} days of delivery` }[how];
-  notify(job.helper_id, 'released', `${why} on "${job.title}". ₹${payout} released to you (after the ${cfg.FEE_PERCENT}% fee).`, link);
-  if (how === 'auto') notify(job.requester_id, 'released', `"${job.title}" was auto-approved after ${cfg.AUTO_RELEASE_DAYS} days without a response, and the payment was released.`, link);
-  if (how === 'admin') notify(job.requester_id, 'dispute', `The dispute on "${job.title}" was resolved: payment released to the helper.`, link);
+  if (paidOnline) {
+    notify(job.helper_id, 'released', `${why} on "${job.title}". ₹${payout} released to you (after the ${cfg.FEE_PERCENT}% fee).`, link);
+    if (how === 'auto') notify(job.requester_id, 'released', `"${job.title}" was auto-approved after ${cfg.AUTO_RELEASE_DAYS} days without a response, and the payment was released.`, link);
+    if (how === 'admin') notify(job.requester_id, 'dispute', `The dispute on "${job.title}" was resolved: payment released to the helper.`, link);
+  } else {
+    notify(job.helper_id, 'released', `${why} on "${job.title}". The client should now pay you ₹${payout} directly.`, link);
+    if (how === 'client') notify(job.requester_id, 'pay_helper', `You approved "${job.title}". Please pay the helper ₹${payout} directly (UPI or cash).`, link);
+    if (how === 'auto') notify(job.requester_id, 'released', `"${job.title}" was auto-approved after ${cfg.AUTO_RELEASE_DAYS} days without a response. Please pay the helper ₹${payout} directly.`, link);
+    if (how === 'admin') notify(job.requester_id, 'dispute', `The dispute on "${job.title}" was resolved in the helper's favour. Please pay them ₹${payout} directly.`, link);
+  }
   notifyReferrersOfFirstJob(job);
 }
 
@@ -341,15 +361,20 @@ function notifyReferrersOfFirstJob(job) {
 
 function refundEscrow(job) {
   db.prepare(`UPDATE jobs SET status='cancelled', escrow_status='refunded', updated_at=datetime('now') WHERE id=?`).run(job.id);
-  db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,?, 'refund', ?)")
-    .run(job.id, job.requester_id, job.agreed_price);
   // Real money: flag the Razorpay payment so an admin refunds it (Dashboard → Payments → Refund).
   const changed = db.prepare(`UPDATE payments SET status='refund_due', note='Dispute decided for the client.', updated_at=datetime('now')
               WHERE job_id=? AND status='paid'`).run(job.id).changes;
-  if (changed) notifyAdmins('refund_due', `Refund due for job #${job.id} (dispute decided for the client).`, '/admin');
   const link = `/jobs/${job.id}`;
-  notify(job.requester_id, 'dispute', `The dispute on "${job.title}" was resolved: ₹${job.agreed_price} refunded to you.`, link);
-  notify(job.helper_id, 'dispute', `The dispute on "${job.title}" was resolved: the client was refunded.`, link);
+  if (changed) {
+    db.prepare("INSERT INTO transactions (job_id, user_id, type, amount) VALUES (?,?, 'refund', ?)")
+      .run(job.id, job.requester_id, job.agreed_price);
+    notifyAdmins('refund_due', `Refund due for job #${job.id} (dispute decided for the client).`, '/admin');
+    notify(job.requester_id, 'dispute', `The dispute on "${job.title}" was resolved: ₹${job.agreed_price} refunded to you.`, link);
+    notify(job.helper_id, 'dispute', `The dispute on "${job.title}" was resolved: the client was refunded.`, link);
+  } else {
+    notify(job.requester_id, 'dispute', `The dispute on "${job.title}" was resolved in your favour: you don't owe the helper anything.`, link);
+    notify(job.helper_id, 'dispute', `The dispute on "${job.title}" was resolved in the client's favour: no payment is due.`, link);
+  }
 }
 
 function markRefunded(paymentId) {
@@ -407,7 +432,7 @@ function openDispute(userId, jobId, reason) {
   db.prepare(`UPDATE jobs SET status='disputed', dispute_reason=?, updated_at=datetime('now') WHERE id=?`)
     .run(text.slice(0, 2000), jobId);
   const other = userId === job.requester_id ? job.helper_id : job.requester_id;
-  notify(other, 'dispute', `A dispute was opened on "${job.title}". An admin will review it; the money stays in escrow.`, `/jobs/${job.id}`);
+  notify(other, 'dispute', `A dispute was opened on "${job.title}". An admin will review it${online() ? '; the money stays in escrow' : '. Hold off on any payment until it is decided'}.`, `/jobs/${job.id}`);
   notifyAdmins('dispute', `New dispute on job #${job.id}: "${job.title}".`, '/admin');
 }
 

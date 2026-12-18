@@ -5,7 +5,7 @@
   <div><b><%= totals.jobs %></b> jobs</div>
   <div><b><%= totals.completed %></b> completed</div>
   <div><b><%= inr(totals.gmv) %></b> volume</div>
-  <div><b><%= inr(totals.fees) %></b> fees earned</div>
+  <% if (paymentsLive || totals.fees) { %><div><b><%= inr(totals.fees) %></b> fees earned</div><% } %>
 </div>
 
 <% if (refunds.length) { %>
@@ -69,8 +69,8 @@
     <p class="pre"><%= j.dispute_reason %></p>
     <form method="post" action="/admin/jobs/<%= j.id %>/resolve" class="row gap">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
-      <button class="btn small" name="decision" value="release">Release to helper</button>
-      <button class="btn small danger" name="decision" value="refund">Refund client</button>
+      <button class="btn small" name="decision" value="release"><%= j.paid_online ? 'Release to helper' : 'Side with helper (client pays)' %></button>
+      <button class="btn small danger" name="decision" value="refund"><%= j.paid_online ? 'Refund client' : 'Side with client (nothing owed)' %></button>
     </form>
   </div>
 <% }) %>

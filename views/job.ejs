@@ -13,16 +13,18 @@
   <div class="card"><p class="pre"><%= job.description %></p></div>
 
   <% if (job.helper_id) { %>
-    <h2>Escrow &amp; progress</h2>
+    <h2><%= paidOnline ? 'Escrow' : 'Payment' %> &amp; progress</h2>
     <div class="card">
       <p>Hired helper: <a href="/u/<%= job.helper_id %>"><b><%= job.helper_name %></b></a> · Agreed price <b><%= inr(job.agreed_price) %></b></p>
+      <% if (paidOnline) { %>
       <p>Escrow: <b class="esc-<%= job.escrow_status %>"><%= { held:'Held by CampusWork', released:'Released to helper', refunded:'Refunded to client', none:'—' }[job.escrow_status] %></b>
         <% if (job.escrow_status === 'released') { %> · Fee <%= inr(job.fee) %> · Helper received <%= inr(job.payout) %><% } %>
         <% if (job.auto_released) { %> · <span class="muted">auto-released: no client response within <%= cfg.AUTO_RELEASE_DAYS %> days</span><% } %></p>
-      <% if (payment) { %>
-        <p class="muted small">Paid via Razorpay · <code><%= payment.payment_id %></code><% if (payment.status === 'refund_due') { %> · <b class="esc-refunded">refund pending</b><% } else if (payment.status === 'refunded') { %> · refunded<% } %></p>
-      <% } else if (job.escrow_status !== 'none' && (isOwner || isHelper)) { %>
-        <p class="muted small">Simulated payment (no real money moved).</p>
+        <% if (payment) { %><p class="muted small">Paid via Razorpay · <code><%= payment.payment_id %></code><% if (payment.status === 'refund_due') { %> · <b class="esc-refunded">refund pending</b><% } else if (payment.status === 'refunded') { %> · refunded<% } %></p><% } %>
+      <% } else { %>
+      <p>Payment: <b class="esc-<%= job.escrow_status %>"><%= { held:'Paid directly after approval', released:'Work approved: client pays the helper directly', refunded:'Dispute decided for the client: nothing owed', none:'—' }[job.escrow_status] %></b>
+        <% if (job.auto_released) { %> · <span class="muted">auto-approved: no client response within <%= cfg.AUTO_RELEASE_DAYS %> days</span><% } %></p>
+        <% if (isOwner || isHelper) { %><p class="muted small">CampusWork does not hold this money. The client pays the helper <%= inr(job.agreed_price) %> by UPI or cash once the work is approved.</p><% } %>
       <% } %>
       <p class="muted">Revisions used: <%= job.revision_count %>/<%= cfg.MAX_REVISIONS %></p>
     </div>
@@ -38,13 +40,18 @@
 
   <% if (autoReleaseAt && (isOwner || isHelper)) { %>
     <div class="flash info"><%- include('partials/icon', {name: 'info'}) %><div>
+      <% if (paidOnline) { %>
       <% if (isOwner) { %>Please review this delivery. If you don't approve, ask for a revision or open a dispute by <b><%= fmtDate(autoReleaseAt) %></b>, the payment is released to the helper automatically.
       <% } else { %>If the client doesn't respond by <b><%= fmtDate(autoReleaseAt) %></b>, your payment is released automatically.<% } %>
+      <% } else { %>
+      <% if (isOwner) { %>Please review this delivery. If you don't approve, ask for a revision or open a dispute by <b><%= fmtDate(autoReleaseAt) %></b>, the work is approved automatically and you owe the helper the agreed price.
+      <% } else { %>If the client doesn't respond by <b><%= fmtDate(autoReleaseAt) %></b>, your work is approved automatically.<% } %>
+      <% } %>
     </div></div>
   <% } %>
 
   <% if (job.status === 'disputed') { %>
-    <div class="flash error"><b>Dispute:</b> <%= job.dispute_reason %><br>An admin will decide. Money stays in escrow.</div>
+    <div class="flash error"><b>Dispute:</b> <%= job.dispute_reason %><br>An admin will decide. <%= paidOnline ? 'Money stays in escrow.' : 'Hold off on any payment until then.' %></div>
   <% } %>
 
   <% if (isHelper && job.status === 'in_progress') { %>
@@ -60,7 +67,7 @@
   <% if (isOwner && job.status === 'submitted') { %>
     <h2>Review the delivery</h2>
     <div class="card row gap wrapx">
-      <form method="post" action="/jobs/<%= job.id %>/approve"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="btn" type="submit">Approve &amp; release payment</button></form>
+      <form method="post" action="/jobs/<%= job.id %>/approve"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="btn" type="submit"><%= paidOnline ? 'Approve & release payment' : 'Approve work' %></button></form>
     </div>
     <% if (job.revision_count < cfg.MAX_REVISIONS) { %>
     <form method="post" action="/jobs/<%= job.id %>/revision" class="card form">
@@ -139,7 +146,7 @@
           <label>Why you? <textarea name="message" rows="4" required maxlength="1500" placeholder="Relevant experience, approach, timeline…"></textarea></label>
           <button class="btn" type="submit">Send proposal</button>
         </form>
-        <p class="muted small">Platform fee: <%= cfg.FEE_PERCENT %>% taken from your payout when the client approves.</p>
+        <p class="muted small"><%= paymentsLive ? 'Platform fee: ' + cfg.FEE_PERCENT + '% taken from your payout when the client approves.' : 'No platform fee. The client pays you directly once they approve your work.' %></p>
       <% } %>
     <% } else if (myProposal) { %>
       <div class="flash ok small">Your proposal: <%= inr(myProposal.price) %> (<%= myProposal.status %>)</div>
@@ -165,7 +172,7 @@
         <div class="row gap">
         <form method="post" action="/proposals/<%= p.id %>/accept">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
-          <button class="btn small" type="submit"><%= paymentsLive ? 'Hire & pay' : 'Hire & fund escrow' %> (<%= inr(p.price) %>)</button>
+          <button class="btn small" type="submit"><%= paymentsLive ? 'Hire & pay' : 'Hire' %> (<%= inr(p.price) %>)</button>
         </form>
         <form method="post" action="/proposals/<%= p.id %>/reject">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
