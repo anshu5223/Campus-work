@@ -1,64 +1,32 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const os = require('os');
-const path = require('path');
+const { boot } = require('./helpers');
 
-// Configure BEFORE loading the app
-process.env.DB_FILE = path.join(os.tmpdir(), `campuswork-test-${process.pid}.db`);
-process.env.ALLOWED_DOMAINS = 'test.edu';
-process.env.ADMIN_EMAIL = 'admin@test.edu';
-process.env.ADMIN_PASSWORD = 'adminpass123';
-process.env.FEE_PERCENT = '10';
+// No Razorpay keys: these tests cover the simulated-escrow fallback.
+const { db, svc, cfg, Client, signup, admin: adminLogin, userId, grantBadge, job: getJob, notes, jobWithProposals } = boot();
+const DAY = 24 * 60 * 60 * 1000;
+const sqlAgo = ms => new Date(Date.now() - ms).toISOString().replace('T', ' ').slice(0, 19);
 
-const app = require('../server');
-const db = require('../db');
-const svc = require('../services');
-
-let server, base;
-test.before(async () => {
-  await new Promise(r => { server = app.listen(0, r); });
-  base = `http://127.0.0.1:${server.address().port}`;
-});
-test.after(() => { server.close(); db.close(); });
-
-class Client {
-  constructor() { this.cookie = ''; }
-  async req(method, url, form) {
-    const headers = { cookie: this.cookie };
-    let body;
-    if (form) { headers['content-type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
-    const res = await fetch(base + url, { method, headers, body, redirect: 'manual' });
-    const sc = res.headers.getSetCookie?.() || [];
-    if (sc.length) this.cookie = sc.map(c => c.split(';')[0]).join('; ');
-    return res;
-  }
-  async csrf(url = '/login') {
-    const html = await (await this.req('GET', url)).text();
-    return /name="_csrf" value="([a-f0-9]+)"/.exec(html)?.[1];
-  }
-  // POST a form (fetching a CSRF token from `from` first). Returns {status, location, text}
-  async post(url, form, from) {
-    const _csrf = await this.csrf(from || '/login');
-    const res = await this.req('POST', url, { _csrf, ...form });
-    return { status: res.status, location: res.headers.get('location'), text: res.status < 300 ? '' : await res.text() };
-  }
-  async follow(r) { return (await (await this.req('GET', r.location)).text()); }
-}
-
-async function signup(name, email) {
+test('anyone can sign up with a short password and any email, but only college emails can do helper work', async () => {
   const c = new Client();
-  const r = await c.post('/signup', { name, email, password: 'password123', terms: 'on' }, '/signup');
-  assert.equal(r.status, 302, `signup failed for ${email}: ${r.text.slice(0, 300)}`);
-  return c;
-}
-
-test('signup is limited to allowed college domains', async () => {
-  const c = new Client();
-  const bad = await c.post('/signup', { name: 'Eve', email: 'eve@gmail.com', password: 'password123', terms: 'on' }, '/signup');
-  assert.equal(bad.status, 400);
-  assert.match(bad.text, /college email/i);
+  const short = await c.post('/signup', { name: 'Eve', email: 'eve@gmail.com', password: '12345', terms: 'on' }, '/signup');
+  assert.equal(short.status, 400);
+  assert.match(short.text, /at least 6 characters/i);
+  const host = await signup('Host Person', 'host@gmail.com', { password: 'abc123' }); // any email, 6-char password
   const sub = await signup('Sub Domain', 'sd@cs.test.edu'); // subdomains of an allowed domain are fine
   assert.ok(sub);
+
+  // the outside email can post a job...
+  const r = await host.post('/jobs', { title: 'Fix my landing page', category: 'Web Development', description: 'The hero image is broken on phones.', budget: 500, integrity: 'on' }, '/jobs/new');
+  assert.equal(r.status, 302);
+  // ...but cannot apply for one or ask for a badge
+  const jobId = +r.location.split('/').pop();
+  const apply = await host.post(`/jobs/${jobId}/proposals`, { price: 400, message: 'I can do it quickly.' }, `/jobs/${jobId}`);
+  assert.equal(apply.status, 302);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM proposals WHERE job_id=?').get(jobId).n, 0);
+  await host.post('/badges', { domain: 'Web Development', portfolio_url: 'https://github.com/x' }, '/profile');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM badges WHERE user_id=?').get(userId('host@gmail.com')).n, 0);
+  assert.throws(() => svc.requestBadge(userId('host@gmail.com'), { domain: 'Web Development', portfolio_url: 'https://github.com/x' }), /college email/);
 });
 
 test('POST without a CSRF token is rejected', async () => {
@@ -136,7 +104,7 @@ test('full escrow flow: badge -> job -> hire -> revision -> approve -> review', 
   assert.deepEqual(svc.userStats(bobId), { avg: 5, reviews: 1, completed: 1, earned: 810 });
 
   // Pages render for each role
-  for (const [c, url] of [[alice, `/jobs/${jobId}`], [bob, '/dashboard'], [admin, '/admin'], [new Client(), '/'], [new Client(), '/jobs'], [new Client(), `/u/${bobId}`]]) {
+  for (const [c, url] of [[alice, `/jobs/${jobId}`], [bob, '/dashboard'], [bob, '/notifications'], [admin, '/admin'], [new Client(), '/'], [new Client(), '/jobs'], [new Client(), `/u/${bobId}`]]) {
     const res = await c.req('GET', url);
     assert.equal(res.status, 200, `${url} should render`);
   }
@@ -174,4 +142,178 @@ test('wrong password and unknown routes are handled', async () => {
   assert.equal((await c.req('GET', '/nothing-here')).status, 404);
   assert.equal((await c.req('GET', '/jobs/9999')).status, 404);
   assert.equal((await c.req('GET', '/dashboard')).status, 302); // login required
+});
+
+test('simulated escrow is used when no Razorpay keys are set', async () => {
+  assert.equal(require('../payments').isEnabled(), false);
+  const home = await new Client().get('/');
+  assert.match(home.text, /payments are simulated/);
+});
+
+test('auto-release: payment goes to the helper 3 days after delivery if the client does not respond', async () => {
+  const client = await signup('Ira Client', 'ira@test.edu');
+  const helper = await signup('Jai Helper', 'jai@test.edu');
+  grantBadge('jai@test.edu', 'Graphic Design');
+  const { jobId, proposalIds } = await jobWithProposals(client, [helper], { price: 1000 });
+  await client.post(`/proposals/${proposalIds[0]}/accept`, {}, '/dashboard');
+  await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'Final poster attached' }, `/jobs/${jobId}`);
+  const j = getJob(jobId);
+  assert.equal(j.status, 'submitted');
+  assert.ok(j.submitted_at, 'delivery time is recorded');
+
+  // The job page tells both sides when the auto-release happens
+  assert.match((await client.get(`/jobs/${jobId}`)).text, /released to the helper automatically/);
+  assert.match((await helper.get(`/jobs/${jobId}`)).text, /released automatically/);
+
+  // 2 days later: nothing happens yet
+  db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(2 * DAY), jobId);
+  assert.equal(svc.autoReleaseDue(), 0);
+  assert.equal(getJob(jobId).status, 'submitted');
+
+  // Just past 3 days: released, with the normal fee split, exactly once
+  db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(3 * DAY + 60 * 1000), jobId);
+  assert.equal(svc.autoReleaseDue(), 1);
+  assert.equal(svc.autoReleaseDue(), 0);
+  const done = getJob(jobId);
+  assert.equal(done.status, 'completed'); assert.equal(done.escrow_status, 'released'); assert.equal(done.auto_released, 1);
+  assert.equal(done.fee, 100); assert.equal(done.payout, 900);
+  const ledger = db.prepare('SELECT type, amount FROM transactions WHERE job_id=? ORDER BY id').all(jobId);
+  assert.deepEqual(ledger.map(t => `${t.type}:${t.amount}`), ['escrow_hold:1000', 'payout:900', 'platform_fee:100']);
+  assert.ok(notes('jai@test.edu').some(n => n.type === 'released' && /did not respond/.test(n.body)));
+  assert.ok(notes('ira@test.edu').some(n => n.type === 'released' && /auto-approved/.test(n.body)));
+  assert.match((await client.get(`/jobs/${jobId}`)).text, /auto-released/);
+});
+
+test('auto-release: a revision restarts the clock, and a late revision request is too late', async () => {
+  const client = await signup('Kia Client', 'kia@test.edu');
+  const helper = await signup('Lou Helper', 'lou@test.edu');
+  grantBadge('lou@test.edu', 'Graphic Design');
+  const { jobId, proposalIds } = await jobWithProposals(client, [helper]);
+  await client.post(`/proposals/${proposalIds[0]}/accept`, {}, '/dashboard');
+  await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'v1' }, `/jobs/${jobId}`);
+  db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(2 * DAY), jobId);
+  await client.post(`/jobs/${jobId}/revision`, { note: 'Bigger title please' }, `/jobs/${jobId}`);
+  assert.equal(getJob(jobId).status, 'in_progress');
+  assert.equal(svc.autoReleaseDue(), 0, 'in-progress work is never auto-released');
+
+  await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'v2' }, `/jobs/${jobId}`);
+  assert.equal(svc.autoReleaseDue(), 0, 'the new delivery has a fresh 3-day window');
+
+  // Deadline passes before the scheduler runs: the client's late revision request does not reopen the job.
+  db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(4 * DAY), jobId);
+  await client.post(`/jobs/${jobId}/revision`, { note: 'One more change' }, `/jobs/${jobId}`);
+  const j = getJob(jobId);
+  assert.equal(j.status, 'completed'); assert.equal(j.auto_released, 1); assert.equal(j.revision_count, 1);
+});
+
+test('disputed jobs are never auto-released', async () => {
+  const client = await signup('Mo Client', 'mo@test.edu');
+  const helper = await signup('Nia Helper', 'nia@test.edu');
+  grantBadge('nia@test.edu', 'Graphic Design');
+  const { jobId, proposalIds } = await jobWithProposals(client, [helper]);
+  await client.post(`/proposals/${proposalIds[0]}/accept`, {}, '/dashboard');
+  await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'done' }, `/jobs/${jobId}`);
+  await client.post(`/jobs/${jobId}/dispute`, { reason: 'The delivery is missing half the work.' }, `/jobs/${jobId}`);
+  db.prepare('UPDATE jobs SET submitted_at=? WHERE id=?').run(sqlAgo(10 * DAY), jobId);
+  assert.equal(svc.autoReleaseDue(), 0);
+  assert.equal(getJob(jobId).status, 'disputed');
+  assert.ok(notes('nia@test.edu').some(n => n.type === 'dispute'));
+  assert.ok(notes('admin@test.edu').some(n => n.type === 'dispute' && n.body.includes(`#${jobId}`)));
+});
+
+test('notifications: each step notifies the other side; open and mark-all-read work', async () => {
+  const client = await signup('Oz Client', 'oz@test.edu');
+  const helper = await signup('Pia Helper', 'pia@test.edu');
+  const other = await signup('Quin Helper', 'quin@test.edu');
+  grantBadge('pia@test.edu', 'Graphic Design'); grantBadge('quin@test.edu', 'Graphic Design');
+  const { jobId, proposalIds } = await jobWithProposals(client, [helper, other]);
+  assert.equal(notes('oz@test.edu').filter(n => n.type === 'proposal').length, 2);
+
+  await client.post(`/proposals/${proposalIds[0]}/accept`, {}, '/dashboard');
+  assert.ok(notes('pia@test.edu').some(n => n.type === 'hired'));
+  assert.ok(notes('quin@test.edu').some(n => n.type === 'proposal_closed'));
+
+  // Two chat messages produce a single unread notification
+  await helper.post(`/jobs/${jobId}/messages`, { body: 'Starting now' }, `/jobs/${jobId}`);
+  await helper.post(`/jobs/${jobId}/messages`, { body: 'Draft by tonight' }, `/jobs/${jobId}`);
+  assert.equal(notes('oz@test.edu').filter(n => n.type === 'message').length, 1);
+
+  await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'done' }, `/jobs/${jobId}`);
+  assert.ok(notes('oz@test.edu').some(n => n.type === 'delivered' && /3 days/.test(n.body)));
+  await client.post(`/jobs/${jobId}/approve`, {}, `/jobs/${jobId}`);
+  assert.ok(notes('pia@test.edu').some(n => n.type === 'released' && /₹720/.test(n.body)));
+  await client.post(`/jobs/${jobId}/review`, { rating: 5 }, `/jobs/${jobId}`);
+  assert.ok(notes('pia@test.edu').some(n => n.type === 'review'));
+
+  // Header badge shows the unread count; the list page renders them
+  const unread = svc.unreadCount(userId('oz@test.edu'));
+  assert.ok(unread >= 4);
+  assert.match((await client.get('/dashboard')).text, new RegExp(`class="count">${unread}<`));
+  const list = await client.get('/notifications');
+  assert.equal(list.status, 200); assert.match(list.text, /sent a proposal/);
+
+  // Opening a notification marks it read and redirects to its link; others' notifications are off-limits
+  const first = notes('oz@test.edu')[0];
+  const opened = await client.req('GET', `/notifications/${first.id}`);
+  assert.equal(opened.status, 302); assert.equal(opened.headers.get('location'), `/jobs/${jobId}`);
+  assert.ok(db.prepare('SELECT read_at FROM notifications WHERE id=?').get(first.id).read_at);
+  const piaNote = notes('pia@test.edu')[0];
+  await client.req('GET', `/notifications/${piaNote.id}`);
+  assert.equal(db.prepare('SELECT read_at FROM notifications WHERE id=?').get(piaNote.id).read_at, null);
+
+  await client.post('/notifications/read-all', {}, '/notifications');
+  assert.equal(svc.unreadCount(userId('oz@test.edu')), 0);
+  assert.doesNotMatch((await client.get('/dashboard')).text, /class="count"/);
+});
+
+test('badge decisions notify the requester', async () => {
+  const u = await signup('Rae Designer', 'rae@test.edu');
+  const admin = await adminLogin();
+  await u.post('/badges', { domain: 'Video Editing', portfolio_url: 'https://youtube.com/rae' }, '/profile');
+  const b = db.prepare('SELECT id FROM badges WHERE user_id=?').get(userId('rae@test.edu'));
+  await admin.post(`/admin/badges/${b.id}`, { decision: 'approve' }, '/admin');
+  assert.ok(notes('rae@test.edu').some(n => n.type === 'badge' && /approved/.test(n.body)));
+});
+
+test('referral codes: share link, sign up with a code, referrer is credited and notified', async () => {
+  const referrer = await signup('Sam Referrer', 'sam@test.edu');
+  const samId = userId('sam@test.edu');
+  const code = db.prepare('SELECT referral_code FROM users WHERE id=?').get(samId).referral_code;
+  assert.match(code, /^SAMR[A-Z2-9]{4}$/);
+
+  const dash = await referrer.get('/dashboard');
+  assert.match(dash.text, new RegExp(code));
+  assert.match(dash.text, new RegExp(`/signup\\?ref=${code}`));
+  assert.match((await new Client().get(`/signup?ref=${code}`)).text, new RegExp(`name="ref" value="${code}"`));
+
+  // Unknown code is refused (so typos are caught); empty code is fine
+  const bad = await new Client().post('/signup', { name: 'Tia', email: 'tia@test.edu', password: 'password123', terms: 'on', ref: 'NOPE1234' }, '/signup');
+  assert.equal(bad.status, 400); assert.match(bad.text, /referral code does not exist/);
+  assert.equal(db.prepare('SELECT 1 FROM users WHERE email=?').get('tia@test.edu'), undefined);
+  await signup('Uma NoRef', 'uma@test.edu', { ref: '' });
+  assert.equal(db.prepare('SELECT referred_by FROM users WHERE email=?').get('uma@test.edu').referred_by, null);
+
+  // Codes are case-insensitive
+  const friend = await signup('Tia Friend', 'tia@test.edu', { ref: code.toLowerCase() });
+  assert.equal(db.prepare('SELECT referred_by FROM users WHERE email=?').get('tia@test.edu').referred_by, samId);
+  assert.ok(notes('sam@test.edu').some(n => n.type === 'referral' && /Tia Friend joined/.test(n.body)));
+  let stats = svc.referralStats(samId);
+  assert.equal(stats.signups, 1); assert.equal(stats.active, 0);
+
+  // When the referred user completes a first job, the referrer hears about it (once)
+  const helper = await signup('Vik Helper', 'vik@test.edu');
+  grantBadge('vik@test.edu', 'Graphic Design');
+  for (let i = 0; i < 2; i++) {
+    const { jobId, proposalIds } = await jobWithProposals(friend, [helper], { title: `Poster number ${i + 1}` });
+    await friend.post(`/proposals/${proposalIds[0]}/accept`, {}, '/dashboard');
+    await helper.post(`/jobs/${jobId}/submit`, { submission_text: 'done' }, `/jobs/${jobId}`);
+    await friend.post(`/jobs/${jobId}/approve`, {}, `/jobs/${jobId}`);
+  }
+  assert.equal(notes('sam@test.edu').filter(n => /completed their first job/.test(n.body)).length, 1);
+  stats = svc.referralStats(samId);
+  assert.equal(stats.active, 1);
+  assert.match((await referrer.get('/dashboard')).text, /Tia Friend<\/a> ✓/);
+
+  // Users created outside signup (seed / admin bootstrap) get a code lazily
+  assert.match(svc.referralCodeFor(userId('admin@test.edu')), /^ADMI[A-Z2-9]{4}$/);
 });

@@ -6,6 +6,7 @@
     <span class="tag"><%= job.category %></span>
     <span class="tag <%= job.kind === 'startup_work' ? 'amber' : 'gray' %>"><%= job.kind === 'startup_work' ? 'Startup work' : 'Project help' %></span>
     <span class="tag status-<%= job.status %>"><%= statusLabel[job.status] %></span>
+    <% if (job.difficulty) { %><span class="tag gray">Level <%= job.difficulty %> of 5 · <%= cfg.DIFFICULTY_LABELS[job.difficulty] %></span><% } %>
   </div>
   <h1><%= job.title %></h1>
   <p class="muted">Posted by <a href="/u/<%= job.requester_id %>"><%= job.requester_name %></a> · <%= ago(job.created_at) %><% if (job.deadline) { %> · Deadline <%= job.deadline %><% } %></p>
@@ -16,7 +17,13 @@
     <div class="card">
       <p>Hired helper: <a href="/u/<%= job.helper_id %>"><b><%= job.helper_name %></b></a> · Agreed price <b><%= inr(job.agreed_price) %></b></p>
       <p>Escrow: <b class="esc-<%= job.escrow_status %>"><%= { held:'Held by CampusWork', released:'Released to helper', refunded:'Refunded to client', none:'—' }[job.escrow_status] %></b>
-        <% if (job.escrow_status === 'released') { %> · Fee <%= inr(job.fee) %> · Helper received <%= inr(job.payout) %><% } %></p>
+        <% if (job.escrow_status === 'released') { %> · Fee <%= inr(job.fee) %> · Helper received <%= inr(job.payout) %><% } %>
+        <% if (job.auto_released) { %> · <span class="muted">auto-released: no client response within <%= cfg.AUTO_RELEASE_DAYS %> days</span><% } %></p>
+      <% if (payment) { %>
+        <p class="muted small">Paid via Razorpay · <code><%= payment.payment_id %></code><% if (payment.status === 'refund_due') { %> · <b class="esc-refunded">refund pending</b><% } else if (payment.status === 'refunded') { %> · refunded<% } %></p>
+      <% } else if (job.escrow_status !== 'none' && (isOwner || isHelper)) { %>
+        <p class="muted small">Simulated payment (no real money moved).</p>
+      <% } %>
       <p class="muted">Revisions used: <%= job.revision_count %>/<%= cfg.MAX_REVISIONS %></p>
     </div>
   <% } %>
@@ -27,6 +34,13 @@
       <% if (job.submission_url) { %><p><a href="<%= job.submission_url %>" target="_blank" rel="noopener noreferrer nofollow"><%= job.submission_url %></a></p><% } %>
       <% if (job.submission_text) { %><p class="pre"><%= job.submission_text %></p><% } %>
     </div>
+  <% } %>
+
+  <% if (autoReleaseAt && (isOwner || isHelper)) { %>
+    <div class="flash info"><%- include('partials/icon', {name: 'info'}) %><div>
+      <% if (isOwner) { %>Please review this delivery. If you don't approve, ask for a revision or open a dispute by <b><%= fmtDate(autoReleaseAt) %></b>, the payment is released to the helper automatically.
+      <% } else { %>If the client doesn't respond by <b><%= fmtDate(autoReleaseAt) %></b>, your payment is released automatically.<% } %>
+    </div></div>
   <% } %>
 
   <% if (job.status === 'disputed') { %>
@@ -116,6 +130,9 @@
       <% if (cfg.REQUIRE_BADGE && !hasBadge) { %>
         <div class="flash error small">You need an approved <b><%= job.category %></b> badge to apply. <a href="/profile">Request one</a>.</div>
       <% } else { %>
+        <% if (myFit && myFit.status === 'below') { %>
+          <div class="flash error small">This job is level <%= myFit.difficulty %> of 5 (<%= cfg.DIFFICULTY_LABELS[myFit.difficulty] %>). Your <%= job.category %> level is <%= myFit.level %>. <%= cfg.SKILL_LEVEL_STRICT ? 'You cannot apply to jobs above your level.' : 'You can still apply, but the client will see that this is above your level.' %></div>
+        <% } %>
         <form method="post" action="/jobs/<%= job.id %>/proposals" class="form">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
           <label>Your price (₹) <input type="number" name="price" value="<%= job.budget %>" min="<%= cfg.MIN_BUDGET %>" required></label>
@@ -138,12 +155,23 @@
     <div class="card">
       <div class="row between"><a href="/u/<%= p.helper_id %>"><b><%= p.helper_name %></b></a><b><%= inr(p.price) %></b></div>
       <p class="muted small"><%= p.stats.avg ? '★ ' + p.stats.avg + ' (' + p.stats.reviews + ')' : 'No reviews yet' %> · <%= p.stats.completed %> jobs done</p>
+      <p class="row gap">
+        <span class="tag <%= p.fit.level ? '' : 'gray' %>"><%= p.fit.level ? 'Skill level ' + p.fit.level + ' of 5' : 'Skill level not rated' %></span>
+        <% if (p.fit.status === 'below') { %><span class="tag amber">Below this job's level (<%= p.fit.difficulty %>)</span><% } %>
+        <% if (p.fit.status === 'ok') { %><span class="tag">Meets this job's level</span><% } %>
+      </p>
       <p class="pre"><%= p.message %></p>
       <% if (job.status === 'open' && p.status === 'pending') { %>
+        <div class="row gap">
         <form method="post" action="/proposals/<%= p.id %>/accept">
           <input type="hidden" name="_csrf" value="<%= csrf %>">
-          <button class="btn small" type="submit">Hire &amp; fund escrow (<%= inr(p.price) %>)</button>
+          <button class="btn small" type="submit"><%= paymentsLive ? 'Hire & pay' : 'Hire & fund escrow' %> (<%= inr(p.price) %>)</button>
         </form>
+        <form method="post" action="/proposals/<%= p.id %>/reject">
+          <input type="hidden" name="_csrf" value="<%= csrf %>">
+          <button class="btn small ghost danger" type="submit">Reject</button>
+        </form>
+        </div>
       <% } else { %><span class="tag <%= p.status === 'accepted' ? '' : 'gray' %>"><%= p.status %></span><% } %>
     </div>
   <% }) %>

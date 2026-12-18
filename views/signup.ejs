@@ -3,13 +3,14 @@
 <%- include('partials/auth_art', {caption: 'Join verified students earning from their skills.'}) %>
 <div>
   <h1>Create your account</h1>
-  <p class="muted">Use your college email (<%= cfg.ALLOWED_DOMAINS.map(function(d){return '@'+d}).join(', ') %>).</p>
+  <p class="muted">Any email works for posting jobs. To apply for jobs as a student, sign up with your college email (<%= cfg.ALLOWED_DOMAINS.map(function(d){return '@'+d}).join(', ') %>).</p>
   <form method="post" action="/signup" class="card form">
     <input type="hidden" name="_csrf" value="<%= csrf %>">
     <label>Full name <input name="name" value="<%= form.name || '' %>" required maxlength="60"></label>
-    <label>College email <input type="email" name="email" value="<%= form.email || '' %>" required></label>
+    <label>Email <input type="email" name="email" value="<%= form.email || '' %>" required></label>
     <label>College / branch <input name="college" value="<%= form.college || '' %>" placeholder="e.g. IIT Ropar, CSE 2nd year" maxlength="100"></label>
-    <label>Password (8+ characters) <input type="password" name="password" required minlength="8"></label>
+    <label>Password (<%= cfg.PASSWORD_MIN %>+ characters) <input type="password" name="password" required minlength="<%= cfg.PASSWORD_MIN %>"></label>
+    <label>Referral code <span class="muted small">(optional)</span> <input name="ref" value="<%= form.ref || '' %>" maxlength="20" autocomplete="off" placeholder="e.g. ASHA7K2Q"></label>
     <label class="check"><input type="checkbox" name="terms"> I will not use CampusWork to buy or sell graded work to be submitted as someone else's own.</label>
     <button class="btn" type="submit">Sign up</button>
   </form>

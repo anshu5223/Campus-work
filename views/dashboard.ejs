@@ -22,6 +22,21 @@
 <% if (!applied.length) { %><p class="muted">No pending proposals.</p><% } %>
 <% applied.forEach(function(p){ %><div class="card row between"><a href="/jobs/<%= p.job_id %>"><%= p.title %></a><span class="muted"><%= inr(p.price) %> · <%= p.status %></span></div><% }) %>
 
+<h2 id="referrals">Invite friends</h2>
+<div class="card referral">
+  <div class="row between wrapx gap">
+    <div>
+      <p class="muted small">Your referral code</p>
+      <div class="ref-code"><%= referrals.code %></div>
+    </div>
+    <div class="stats"><div><b><%= referrals.signups %></b> joined</div><div><b><%= referrals.active %></b> completed a job</div></div>
+  </div>
+  <label class="small">Share this link <input readonly value="<%= referralLink %>" onclick="this.select()"></label>
+  <% if (referrals.referred.length) { %>
+    <p class="muted small">Joined with your code: <% referrals.referred.forEach(function(r, i){ %><%= i ? ', ' : '' %><a href="/u/<%= r.id %>"><%= r.name %></a><%= r.completed ? ' ✓' : '' %><% }) %></p>
+  <% } %>
+</div>
+
 <div class="row between"><h2>Jobs I posted</h2><a class="btn small" href="/jobs/new">Post a job</a></div>
 <% if (!posted.length) { %><p class="muted">You haven't posted any jobs.</p><% } %>
 <div class="grid2"><% posted.forEach(function(j){ %>

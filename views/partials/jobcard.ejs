@@ -1,6 +1,6 @@
 <a class="card job" href="/jobs/<%= j.id %>">
   <div class="row between">
-    <span class="row gap"><span class="ico-tile sm"><%- include('icon', {name: j.category}) %></span><span class="tag"><%= j.category %></span></span>
+    <span class="row gap"><span class="ico-tile sm"><%- include('icon', {name: j.category}) %></span><span class="tag"><%= j.category %></span><% if (j.difficulty) { %><span class="tag gray">Level <%= j.difficulty %></span><% } %></span>
     <span class="tag <%= j.kind === 'startup_work' ? 'amber' : 'gray' %>"><%= j.kind === 'startup_work' ? 'Startup work' : 'Project help' %></span>
   </div>
   <h3><%= j.title %></h3>

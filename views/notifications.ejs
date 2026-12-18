@@ -1,0 +1,18 @@
+<%- include('partials/header') %>
+<div class="row between wrapx">
+  <div class="page-head"><span class="ico-tile solid"><%- include('partials/icon', {name: 'bell'}) %></span><h1>Notifications</h1></div>
+  <% if (unread) { %>
+    <form method="post" action="/notifications/read-all">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <button class="btn small ghost" type="submit">Mark all as read</button>
+    </form>
+  <% } %>
+</div>
+<% if (!items.length) { %><%- include('partials/empty', {message: 'No notifications yet. Proposals, deliveries, payments and messages will show up here.'}) %><% } %>
+<% items.forEach(function(n){ %>
+  <a class="card notif <%= n.read_at ? '' : 'unread' %>" href="/notifications/<%= n.id %>">
+    <span class="dot" aria-hidden="true"></span>
+    <div><p><%= n.body %></p><p class="muted small"><%= ago(n.created_at) %></p></div>
+  </a>
+<% }) %>
+<%- include('partials/footer') %>

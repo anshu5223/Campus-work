@@ -7,6 +7,8 @@ const bcrypt = require('bcryptjs');
 const db = require('./db');
 const cfg = require('./config');
 const svc = require('./services');
+const skillcheck = require('./skillcheck');
+const gateway = require('./payments');
 
 const app = express();
 app.set('view engine', 'ejs');
@@ -15,6 +17,32 @@ if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// ---------- Razorpay webhook (server-to-server: no session, no CSRF, needs the raw body) ----------
+// Dashboard → Settings → Webhooks: URL https://<your-host>/webhooks/razorpay, events
+// payment.captured, order.paid and payment.failed, secret = RAZORPAY_WEBHOOK_SECRET.
+app.post('/webhooks/razorpay', express.raw({ type: () => true, limit: '1mb' }), (req, res) => {
+  if (!gateway.webhookEnabled()) return res.status(404).json({ error: 'Razorpay webhooks are not configured.' });
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (!gateway.verifyWebhookSignature(raw, req.get('x-razorpay-signature'))) return res.status(400).json({ error: 'Invalid signature.' });
+  let evt;
+  try { evt = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ error: 'Invalid JSON.' }); }
+  const payment = evt.payload?.payment?.entity;
+  try {
+    if (['payment.captured', 'order.paid'].includes(evt.event) && payment?.order_id) {
+      svc.confirmPayment({ orderId: payment.order_id, paymentId: payment.id, amountPaise: payment.amount });
+    } else if (evt.event === 'payment.failed' && payment?.order_id) {
+      svc.recordPaymentFailure(payment.order_id, payment.error_description);
+    }
+  } catch (e) {
+    // Not ours / not actionable (unknown order, amount mismatch): acknowledge so Razorpay stops retrying.
+    if (e instanceof svc.RuleError) { console.warn('Razorpay webhook ignored:', e.message); return res.json({ ok: true, ignored: e.message }); }
+    console.error('Razorpay webhook error:', e);
+    return res.status(500).json({ error: 'Internal error.' }); // Razorpay will retry
+  }
+  res.json({ ok: true });
+});
+
 app.use(session({
   secret: cfg.SESSION_SECRET,
   resave: false,
@@ -31,6 +59,8 @@ app.use((req, res, next) => {
     ? db.prepare('SELECT id, name, email, role, college FROM users WHERE id = ?').get(req.session.userId) || null
     : null;
   if (req.session.userId && !res.locals.user) delete req.session.userId; // user was deleted
+  res.locals.unread = res.locals.user ? svc.unreadCount(res.locals.user.id) : 0;
+  res.locals.paymentsLive = gateway.isEnabled();
   res.locals.flash = req.session.flash || null;
   delete req.session.flash;
   res.locals.inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
@@ -41,6 +71,7 @@ app.use((req, res, next) => {
     if (s < 86400) return Math.floor(s / 3600) + ' h ago';
     return Math.floor(s / 86400) + ' d ago';
   };
+  res.locals.fmtDate = d => new Date(d).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }) + ' IST';
   next();
 });
 
@@ -99,30 +130,26 @@ function noteAttempt(key, ok) {
   else rec.n++;
 }
 
-app.get('/signup', (req, res) => res.render('signup', { title: 'Sign up', form: {} }));
+app.get('/signup', (req, res) => res.render('signup', { title: 'Sign up', form: { ref: String(req.query.ref || '').slice(0, 20) } }));
 app.post('/signup', (req, res) => {
   const f = req.body;
   const name = (f.name || '').trim();
   const email = (f.email || '').trim().toLowerCase();
   const college = (f.college || '').trim();
   const password = f.password || '';
+  const ref = (f.ref || '').trim().toUpperCase().slice(0, 20);
   const errors = [];
   if (name.length < 2 || name.length > 60) errors.push('Enter your name (2–60 characters).');
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) errors.push('Enter a valid email.');
-  else {
-    const domain = email.split('@')[1];
-    const ok = cfg.DEV_ALLOW_ANY_EMAIL || cfg.ALLOWED_DOMAINS.some(d => domain === d || domain.endsWith('.' + d));
-    if (!ok) errors.push(`Use your college email (allowed: ${cfg.ALLOWED_DOMAINS.map(d => '@' + d).join(', ')}).`);
-  }
-  if (password.length < 8) errors.push('Password must be at least 8 characters.');
+  if (password.length < cfg.PASSWORD_MIN) errors.push(`Password must be at least ${cfg.PASSWORD_MIN} characters.`);
   if (f.terms !== 'on') errors.push('Please accept the community rules.');
+  if (ref && !svc.findReferrer(ref)) errors.push('That referral code does not exist. Check it or leave the field empty.');
   if (!errors.length && db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) errors.push('An account with this email already exists.');
-  if (errors.length) return res.status(400).render('signup', { title: 'Sign up', form: { name, email, college }, errors });
-  const r = db.prepare('INSERT INTO users (name, email, password_hash, college) VALUES (?,?,?,?)')
-    .run(name, email, bcrypt.hashSync(password, 10), college.slice(0, 100));
+  if (errors.length) return res.status(400).render('signup', { title: 'Sign up', form: { name, email, college, ref }, errors });
+  const userId = svc.createUser({ name, email, passwordHash: bcrypt.hashSync(password, 10), college: college.slice(0, 100), referralCode: ref });
   req.session.regenerate(err => {
     if (err) throw err;
-    req.session.userId = r.lastInsertRowid;
+    req.session.userId = userId;
     flash(req, 'ok', 'Welcome to CampusWork! Request a skill badge to start applying for jobs.');
     res.redirect('/profile');
   });
@@ -175,6 +202,7 @@ app.post('/jobs', requireLogin, (req, res, next) => {
 });
 
 app.get('/jobs/:id', (req, res) => {
+  svc.autoReleaseIfDue(+req.params.id);
   const job = db.prepare(`SELECT j.*, r.name AS requester_name, h.name AS helper_name
       FROM jobs j JOIN users r ON r.id = j.requester_id LEFT JOIN users h ON h.id = j.helper_id WHERE j.id = ?`).get(req.params.id);
   if (!job) return res.status(404).render('error', { title: 'Not found', message: 'That job does not exist.' });
@@ -183,7 +211,7 @@ app.get('/jobs/:id', (req, res) => {
   const isHelper = !!me && me.id === job.helper_id;
   const proposals = db.prepare(`SELECT p.*, u.name AS helper_name FROM proposals p JOIN users u ON u.id = p.helper_id
       WHERE p.job_id = ? ORDER BY p.id`).all(job.id);
-  proposals.forEach(p => { p.stats = svc.userStats(p.helper_id); });
+  proposals.forEach(p => { p.stats = svc.userStats(p.helper_id); p.fit = svc.levelFit(p.helper_id, job); });
   const myProposal = me ? proposals.find(p => p.helper_id === me.id) : null;
   const messages = (isOwner || isHelper)
     ? db.prepare(`SELECT m.*, u.name FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.job_id = ? ORDER BY m.id`).all(job.id) : [];
@@ -191,10 +219,14 @@ app.get('/jobs/:id', (req, res) => {
   const myReview = me ? reviews.find(r => r.reviewer_id === me.id) : null;
   const canApply = !!me && !isOwner && job.status === 'open' && !myProposal;
   const hasBadge = me ? svc.hasApprovedBadge(me.id, job.category) : false;
+  const myFit = me && hasBadge ? svc.levelFit(me.id, job) : null;
+  const canSeeMoney = isOwner || isHelper || (!!me && me.role === 'admin');
   res.render('job', {
     title: job.title, job, isOwner, isHelper,
+    autoReleaseAt: svc.autoReleaseAt(job),
+    payment: canSeeMoney ? svc.paidPaymentForJob(job.id) : null,
     proposals: (isOwner ? proposals : proposals.filter(p => me && p.helper_id === me.id)),
-    proposalCount: proposals.length, myProposal, messages, reviews, myReview, canApply, hasBadge,
+    proposalCount: proposals.length, myProposal, messages, reviews, myReview, canApply, hasBadge, myFit,
   });
 });
 
@@ -203,12 +235,69 @@ app.post('/jobs/:id/proposals', requireLogin, act(req => {
   flash(req, 'ok', 'Proposal sent.');
 }, req => '/jobs/' + req.params.id));
 
-app.post('/proposals/:id/accept', requireLogin, act(req => {
-  svc.acceptProposal(res_user(req).id, +req.params.id);
-  const p = db.prepare('SELECT job_id FROM proposals WHERE id = ?').get(req.params.id);
-  flash(req, 'ok', 'Helper hired. Payment is now held in escrow (simulated in this MVP).');
-  return '/jobs/' + p.job_id;
+// Hire. With Razorpay keys: create an order and send the client to checkout; the helper is hired
+// once the payment is verified. Without keys: the simulated escrow hires immediately.
+app.post('/proposals/:id/reject', requireLogin, act(req => {
+  const jobId = svc.rejectProposal(res_user(req).id, +req.params.id);
+  flash(req, 'ok', 'Proposal rejected. The helper has been notified.');
+  return '/jobs/' + jobId;
 }, '/dashboard'));
+
+app.post('/proposals/:id/accept', requireLogin, async (req, res, next) => {
+  const me = res.locals.user;
+  const back = req.get('referer') || '/dashboard';
+  try {
+    if (gateway.isEnabled()) {
+      const { payment } = await svc.startPayment(me.id, +req.params.id);
+      return res.redirect(`/payments/${payment.id}/checkout`);
+    }
+    svc.acceptProposal(me.id, +req.params.id);
+    const p = db.prepare('SELECT job_id FROM proposals WHERE id = ?').get(req.params.id);
+    flash(req, 'ok', 'Helper hired. Payment is now held in escrow (simulated: no Razorpay keys configured).');
+    res.redirect('/jobs/' + p.job_id);
+  } catch (e) {
+    if (e instanceof svc.RuleError) { flash(req, 'error', e.message); return res.redirect(back); }
+    if (gateway.isEnabled()) {
+      console.error('Could not create Razorpay order:', e.message);
+      flash(req, 'error', 'Could not start the payment. Please try again in a minute.');
+      return res.redirect(back);
+    }
+    next(e);
+  }
+});
+
+app.get('/payments/:id/checkout', requireLogin, (req, res) => {
+  const pay = db.prepare('SELECT * FROM payments WHERE id = ? AND payer_id = ?').get(+req.params.id, res.locals.user.id);
+  if (!pay) return res.status(404).render('error', { title: 'Not found', message: 'No such payment.' });
+  if (pay.status !== 'created') return res.redirect('/jobs/' + pay.job_id);
+  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(pay.job_id);
+  const helper = db.prepare('SELECT u.name FROM proposals p JOIN users u ON u.id = p.helper_id WHERE p.id = ?').get(pay.proposal_id);
+  if (job.status !== 'open') { flash(req, 'error', 'This job is no longer open.'); return res.redirect('/jobs/' + job.id); }
+  res.render('checkout', { title: 'Pay & hire', pay, job, helperName: helper.name, keyId: cfg.RAZORPAY_KEY_ID, testMode: gateway.isTestMode() });
+});
+
+// Razorpay Checkout success handler posts here. The signature proves the payment is genuine.
+app.post('/payments/verify', requireLogin, (req, res) => {
+  const orderId = String(req.body.razorpay_order_id || '');
+  const paymentId = String(req.body.razorpay_payment_id || '');
+  const signature = String(req.body.razorpay_signature || '');
+  const pay = orderId ? db.prepare('SELECT job_id FROM payments WHERE order_id = ?').get(orderId) : null;
+  const back = pay ? '/jobs/' + pay.job_id : '/dashboard';
+  if (!gateway.verifyPaymentSignature({ orderId, paymentId, signature })) {
+    flash(req, 'error', 'We could not verify this payment. If money was debited it will be confirmed automatically, or refunded.');
+    return res.redirect(back);
+  }
+  try {
+    const r = svc.confirmPayment({ orderId, paymentId, payerId: res.locals.user.id });
+    if (r.result === 'refund_due') flash(req, 'error', 'Payment received, but this job was already closed. Your payment will be refunded.');
+    else flash(req, 'ok', 'Payment successful. The helper is hired and the money is held in escrow until you approve the work.');
+    res.redirect('/jobs/' + r.jobId);
+  } catch (e) {
+    if (!(e instanceof svc.RuleError)) throw e;
+    flash(req, 'error', e.message);
+    res.redirect(back);
+  }
+});
 
 app.post('/jobs/:id/submit', requireLogin, act(req => { svc.submitWork(res_user(req).id, +req.params.id, req.body); flash(req, 'ok', 'Work submitted. Waiting for the client to review.'); }, req => '/jobs/' + req.params.id));
 app.post('/jobs/:id/approve', requireLogin, act(req => { svc.approveWork(res_user(req).id, +req.params.id); flash(req, 'ok', 'Approved. Payment released to the helper. Please leave a review.'); }, req => '/jobs/' + req.params.id));
@@ -220,6 +309,15 @@ app.post('/jobs/:id/review', requireLogin, act(req => { svc.addReview(res_user(r
 
 function res_user(req) { return req.res.locals.user; }
 
+// ---------- notifications ----------
+app.get('/notifications', requireLogin, (req, res) => {
+  res.render('notifications', { title: 'Notifications', items: svc.listNotifications(res.locals.user.id) });
+});
+app.get('/notifications/:id', requireLogin, (req, res) => {
+  res.redirect(svc.openNotification(res.locals.user.id, +req.params.id) || '/notifications');
+});
+app.post('/notifications/read-all', requireLogin, act(req => { svc.markAllRead(res_user(req).id); }, '/notifications'));
+
 // ---------- dashboard & profiles ----------
 app.get('/dashboard', requireLogin, (req, res) => {
   const me = res.locals.user;
@@ -230,7 +328,9 @@ app.get('/dashboard', requireLogin, (req, res) => {
   const applied = db.prepare(`SELECT p.*, j.title, j.status AS job_status, j.helper_id FROM proposals p JOIN jobs j ON j.id = p.job_id
       WHERE p.helper_id = ? AND p.status != 'accepted' ORDER BY p.id DESC LIMIT 20`).all(me.id);
   const badges = db.prepare('SELECT * FROM badges WHERE user_id = ? ORDER BY id').all(me.id);
-  res.render('dashboard', { title: 'Dashboard', posted, working, applied, badges, stats: svc.userStats(me.id) });
+  const referrals = svc.referralStats(me.id);
+  const referralLink = `${req.protocol}://${req.get('host')}/signup?ref=${encodeURIComponent(referrals.code)}`;
+  res.render('dashboard', { title: 'Dashboard', posted, working, applied, badges, stats: svc.userStats(me.id), referrals, referralLink });
 });
 
 app.get('/u/:id', (req, res) => {
@@ -254,7 +354,13 @@ app.post('/profile', requireLogin, act(req => {
     .run(name, (req.body.college || '').trim().slice(0, 100), (req.body.bio || '').trim().slice(0, 600), res_user(req).id);
   flash(req, 'ok', 'Profile saved.');
 }, '/profile'));
-app.post('/badges', requireLogin, act(req => { svc.requestBadge(res_user(req).id, req.body); flash(req, 'ok', 'Badge request sent. An admin will review your portfolio.'); }, '/profile'));
+app.post('/badges', requireLogin, act(req => {
+  const me = res_user(req).id;
+  svc.requestBadge(me, req.body);
+  const b = db.prepare('SELECT id FROM badges WHERE user_id = ? AND domain = ?').get(me, req.body.domain);
+  if (b) skillcheck.checkInBackground(b.id); // runs after the response; the admin sees the suggestion on /admin
+  flash(req, 'ok', 'Badge request sent. An admin will review your portfolio.');
+}, '/profile'));
 
 // ---------- admin ----------
 app.get('/admin', requireAdmin, (req, res) => {
@@ -268,12 +374,25 @@ app.get('/admin', requireAdmin, (req, res) => {
     gmv: db.prepare("SELECT COALESCE(SUM(agreed_price),0) s FROM jobs WHERE status='completed'").get().s,
     fees: db.prepare("SELECT COALESCE(SUM(fee),0) s FROM jobs WHERE status='completed'").get().s,
   };
-  res.render('admin', { title: 'Admin', pendingBadges, disputes, totals });
+  const refunds = db.prepare(`SELECT p.*, u.name AS payer_name, u.email AS payer_email, j.title FROM payments p
+      JOIN users u ON u.id = p.payer_id JOIN jobs j ON j.id = p.job_id WHERE p.status = 'refund_due' ORDER BY p.id`).all();
+  pendingBadges.forEach(b => { b.report = skillcheck.parseReport(b.ai_report); });
+  res.render('admin', { title: 'Admin', pendingBadges, disputes, totals, refunds });
+});
+app.post('/admin/badges/:id/recheck', requireAdmin, async (req, res, next) => {
+  try {
+    await skillcheck.runCheck(+req.params.id);
+    flash(req, 'ok', 'Skill check updated.');
+    res.redirect('/admin');
+  } catch (e) { next(e); }
 });
 app.post('/admin/badges/:id', requireAdmin, act(req => {
-  const status = req.body.decision === 'approve' ? 'approved' : 'rejected';
-  db.prepare("UPDATE badges SET status=? WHERE id=?").run(status, +req.params.id);
+  const status = svc.decideBadge(+req.params.id, req.body.decision);
   flash(req, 'ok', `Badge ${status}.`);
+}, '/admin'));
+app.post('/admin/payments/:id/refunded', requireAdmin, act(req => {
+  svc.markRefunded(+req.params.id);
+  flash(req, 'ok', 'Marked as refunded.');
 }, '/admin'));
 app.post('/admin/jobs/:id/resolve', requireAdmin, act(req => {
   svc.resolveDispute(+req.params.id, req.body.decision);
@@ -297,8 +416,24 @@ function ensureAdmin() {
 }
 ensureAdmin();
 
+// Release escrow for deliveries the client left unanswered for AUTO_RELEASE_DAYS.
+function runAutoRelease() {
+  try {
+    const n = svc.autoReleaseDue();
+    if (n) console.log(`Auto-released payment on ${n} job(s) after ${cfg.AUTO_RELEASE_DAYS} days without a client response.`);
+  } catch (e) { console.error('Auto-release failed:', e); }
+}
+
 if (require.main === module) {
   if (cfg.SESSION_SECRET === 'dev-only-secret-change-me') console.warn('WARNING: using the default SESSION_SECRET. Set SESSION_SECRET before deploying.');
+  if (gateway.isEnabled()) {
+    console.log(`Payments: Razorpay ${gateway.isTestMode() ? 'TEST' : 'LIVE'} mode.`
+      + (gateway.webhookEnabled() ? '' : ' Set RAZORPAY_WEBHOOK_SECRET to receive webhooks.'));
+  } else {
+    console.log('Payments: simulated escrow (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to use Razorpay).');
+  }
+  runAutoRelease();
+  setInterval(runAutoRelease, 15 * 60 * 1000);
   app.listen(cfg.PORT, () => console.log(`CampusWork running on http://localhost:${cfg.PORT}`));
 }
 

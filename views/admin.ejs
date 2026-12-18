@@ -8,6 +8,22 @@
   <div><b><%= inr(totals.fees) %></b> fees earned</div>
 </div>
 
+<% if (refunds.length) { %>
+<h2>Razorpay refunds to process (<%= refunds.length %>)</h2>
+<p class="muted small">Refund each payment in the Razorpay Dashboard (Payments → select payment → Refund), then mark it here.</p>
+<% refunds.forEach(function(p){ %>
+  <div class="card">
+    <div class="row between"><a href="/jobs/<%= p.job_id %>"><b><%= p.title %></b></a><b><%= inr(p.amount) %></b></div>
+    <p class="muted small"><%= p.payer_name %> (<%= p.payer_email %>) · <code><%= p.payment_id %></code> · order <code><%= p.order_id %></code></p>
+    <% if (p.note) { %><p class="small"><%= p.note %></p><% } %>
+    <form method="post" action="/admin/payments/<%= p.id %>/refunded">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <button class="btn small ghost" type="submit">Mark refunded</button>
+    </form>
+  </div>
+<% }) %>
+<% } %>
+
 <h2>Badge requests (<%= pendingBadges.length %>)</h2>
 <% if (!pendingBadges.length) { %><p class="muted">Nothing to review.</p><% } %>
 <% pendingBadges.forEach(function(b){ %>
@@ -16,6 +32,26 @@
     <p class="muted small"><%= b.email %></p>
     <p><a href="<%= b.portfolio_url %>" target="_blank" rel="noopener noreferrer nofollow"><%= b.portfolio_url %></a></p>
     <% if (b.note) { %><p class="pre"><%= b.note %></p><% } %>
+    <% if (b.report) { %>
+      <div class="card">
+        <div class="row between">
+          <b>AI skill check</b>
+          <span class="tag <%= b.report.decision === 'approve' ? '' : 'gray' %>">
+            <%= b.report.score === null ? 'manual review' : (b.report.score + '/100 · suggests ' + b.report.decision.replace('_', ' ')) %>
+          </span>
+        </div>
+        <% if (b.report.score !== null) { %><p class="muted small">Level <%= b.report.level %> of 5 · needs <%= b.report.required %> for <%= b.domain %> · source: <%= b.report.source %></p><% } %>
+        <% b.report.reasons.forEach(function(r){ %><p class="small">+ <%= r %></p><% }) %>
+        <% b.report.concerns.forEach(function(r){ %><p class="small">! <%= r %></p><% }) %>
+        <p class="muted small">This is a suggestion. You decide.</p>
+      </div>
+    <% } else if (b.ai_checked_at === null) { %>
+      <p class="muted small">AI skill check not run yet.</p>
+    <% } %>
+    <form method="post" action="/admin/badges/<%= b.id %>/recheck" class="row gap">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <button class="btn small ghost" type="submit">Run skill check again</button>
+    </form>
     <form method="post" action="/admin/badges/<%= b.id %>" class="row gap">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <button class="btn small" name="decision" value="approve">Approve</button>

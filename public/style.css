@@ -159,3 +159,21 @@ details summary{cursor:pointer;font-weight:600}
 @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
 @keyframes drift{from{transform:translateX(-10px)}to{transform:translateX(14px)}}
 @media(prefers-reduced-motion:reduce){.float,.drift{animation:none}.btn,a.card,.cat{transition:none}}
+
+/* Notifications */
+.nav a.bell{position:relative;display:inline-flex;align-items:center;font-size:20px}
+.bell .count{position:absolute;top:0;right:0;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--err);color:#fff;
+  font-size:.7rem;font-weight:700;line-height:18px;text-align:center;transform:translate(30%,-20%)}
+.notif{display:flex;gap:12px;align-items:flex-start;color:inherit}
+.notif.unread{border-color:var(--sky-300);background:var(--sky-50)}
+.notif .dot{flex:none;width:9px;height:9px;margin-top:8px;border-radius:50%;background:transparent}
+.notif.unread .dot{background:var(--brand)}
+.notif p{margin:0}
+.flash.info{background:var(--sky-50);color:var(--brand-dd);border:1px solid var(--sky-200)}
+
+/* Referrals & checkout */
+.ref-code{font:700 1.5rem/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.08em;color:var(--brand-dd)}
+.referral .stats{margin:0}
+.checkout{max-width:520px;margin:24px auto}
+.checkout .total{display:flex;justify-content:space-between;align-items:baseline;border-top:1px dashed var(--line);padding-top:12px;margin-top:12px}
+code{font-size:.85em;background:var(--bg2);padding:1px 5px;border-radius:5px}

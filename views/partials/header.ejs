@@ -17,6 +17,7 @@
       <% if (user) { %>
         <a href="/jobs/new">Post a job</a>
         <a href="/dashboard">Dashboard</a>
+        <a class="bell" href="/notifications" title="Notifications" aria-label="Notifications<%= unread ? ' (' + unread + ' unread)' : '' %>"><%- include('icon', {name: 'bell'}) %><% if (unread) { %><span class="count"><%= unread > 99 ? '99+' : unread %></span><% } %></a>
         <% if (user.role === 'admin') { %><a href="/admin">Admin</a><% } %>
         <form method="post" action="/logout" class="inline">
           <input type="hidden" name="_csrf" value="<%= csrf %>">

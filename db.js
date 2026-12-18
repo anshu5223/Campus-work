@@ -1,4 +1,5 @@
 // Uses Node's built-in SQLite (Node 22.13+), so there is nothing native to compile.
+require('./config'); // loads .env first, so DB_FILE can come from it
 const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 
@@ -22,6 +23,8 @@ CREATE TABLE IF NOT EXISTS users (
   college       TEXT NOT NULL DEFAULT '',
   bio           TEXT NOT NULL DEFAULT '',
   role          TEXT NOT NULL DEFAULT 'member',        -- member | admin
+  referral_code TEXT,                                   -- this user's own code to share
+  referred_by   INTEGER REFERENCES users(id),           -- who referred them (if anyone)
   created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -56,6 +59,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   submission_url  TEXT NOT NULL DEFAULT '',
   revision_count  INTEGER NOT NULL DEFAULT 0,
   dispute_reason  TEXT NOT NULL DEFAULT '',
+  submitted_at    TEXT,                                 -- last delivery; starts the auto-release clock
+  auto_released   INTEGER NOT NULL DEFAULT 0,           -- 1 if escrow was released because the client did not respond
   created_at      TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -100,10 +105,59 @@ CREATE TABLE IF NOT EXISTS transactions (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Razorpay orders. One row per order; the escrow is "held" once the row is paid.
+CREATE TABLE IF NOT EXISTS payments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id      INTEGER NOT NULL REFERENCES jobs(id),
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id),
+  payer_id    INTEGER NOT NULL REFERENCES users(id),
+  amount      INTEGER NOT NULL,                         -- rupees
+  currency    TEXT NOT NULL DEFAULT 'INR',
+  order_id    TEXT NOT NULL UNIQUE,                     -- order_xxx
+  payment_id  TEXT,                                     -- pay_xxx
+  status      TEXT NOT NULL DEFAULT 'created',          -- created | paid | refund_due | refunded
+  note        TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  link       TEXT NOT NULL DEFAULT '',
+  read_at    TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_status   ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_category ON jobs(category);
 CREATE INDEX IF NOT EXISTS idx_prop_job      ON proposals(job_id);
 CREATE INDEX IF NOT EXISTS idx_msg_job       ON messages(job_id);
+`);
+
+// ---------- migrations for databases created by older versions ----------
+const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col);
+const addColumn = (table, col, def) => { if (!hasColumn(table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`); };
+addColumn('users', 'referral_code', 'TEXT');
+addColumn('users', 'referred_by', 'INTEGER REFERENCES users(id)');
+addColumn('badges', 'ai_score', 'INTEGER');
+addColumn('badges', 'ai_level', 'INTEGER');
+addColumn('badges', 'ai_decision', 'TEXT');
+addColumn('badges', 'ai_report', 'TEXT');
+addColumn('badges', 'ai_checked_at', 'TEXT');
+addColumn('jobs', 'difficulty', 'INTEGER NOT NULL DEFAULT 0'); // 0 = poster did not say; 1-5 otherwise
+addColumn('jobs', 'submitted_at', 'TEXT');
+addColumn('jobs', 'auto_released', 'INTEGER NOT NULL DEFAULT 0');
+// Deliveries made before this column existed: start their clock at the last update.
+db.exec("UPDATE jobs SET submitted_at = updated_at WHERE status = 'submitted' AND submitted_at IS NULL");
+
+db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ref ON users(referral_code);
+CREATE INDEX IF NOT EXISTS idx_users_referred ON users(referred_by);
+CREATE INDEX IF NOT EXISTS idx_pay_job       ON payments(job_id);
+CREATE INDEX IF NOT EXISTS idx_notif_user    ON notifications(user_id, read_at);
 `);
 
 module.exports = db;

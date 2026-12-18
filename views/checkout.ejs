@@ -1,0 +1,59 @@
+<%- include('partials/header') %>
+<div class="checkout">
+  <div class="page-head"><span class="ico-tile solid"><%- include('partials/icon', {name: 'wallet'}) %></span><h1>Pay &amp; hire</h1></div>
+  <div class="card">
+    <p>Hire <b><%= helperName %></b> for <a href="/jobs/<%= job.id %>"><b><%= job.title %></b></a>.</p>
+    <p class="muted small">CampusWork holds the money in escrow. The helper is paid only when you approve the work
+      (or automatically if you don't respond within <%= cfg.AUTO_RELEASE_DAYS %> days of delivery).</p>
+    <div class="total"><span>Total</span><span class="price"><%= inr(pay.amount) %></span></div>
+    <% if (testMode) { %>
+      <div class="flash info small"><div><b>Test mode:</b> no real money moves. Use a
+        <a href="https://razorpay.com/docs/payments/payments/test-card-details/" target="_blank" rel="noopener noreferrer">Razorpay test card</a>
+        or the UPI ID <code>success@razorpay</code>.</div></div>
+    <% } %>
+    <p id="pay-status" class="flash error small" role="status" hidden></p>
+    <div class="row gap wrapx">
+      <button id="pay" class="btn" type="button">Pay <%= inr(pay.amount) %></button>
+      <a class="btn ghost" href="/jobs/<%= job.id %>">Back to job</a>
+    </div>
+  </div>
+
+  <form id="verify" method="post" action="/payments/verify" hidden>
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <input type="hidden" name="razorpay_order_id" value="<%= pay.order_id %>">
+    <input type="hidden" name="razorpay_payment_id">
+    <input type="hidden" name="razorpay_signature">
+  </form>
+  <div id="rzp" hidden data-key="<%= keyId %>" data-order="<%= pay.order_id %>" data-amount="<%= pay.amount * 100 %>"
+       data-desc="<%= job.title.slice(0, 80) %>" data-name="<%= user.name %>" data-email="<%= user.email %>"></div>
+</div>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+(function () {
+  var d = document.getElementById('rzp').dataset;
+  var form = document.getElementById('verify');
+  var status = document.getElementById('pay-status');
+  var say = function (t) { status.textContent = t; status.hidden = false; };
+  if (!window.Razorpay) { say('Could not load Razorpay Checkout. Check your connection and refresh the page.'); return; }
+  var rzp = new window.Razorpay({
+    key: d.key, order_id: d.order, amount: Number(d.amount), currency: 'INR',
+    name: 'CampusWork', description: d.desc,
+    prefill: { name: d.name, email: d.email },
+    theme: { color: '#0284c7' },
+    handler: function (r) {
+      form.elements.razorpay_payment_id.value = r.razorpay_payment_id;
+      form.elements.razorpay_signature.value = r.razorpay_signature;
+      form.elements.razorpay_order_id.value = r.razorpay_order_id;
+      say('Payment received. Confirming…');
+      form.submit();
+    },
+    modal: { ondismiss: function () { say('Payment window closed. Nothing was charged. You can try again.'); } }
+  });
+  rzp.on('payment.failed', function (r) {
+    say('Payment failed: ' + ((r.error && r.error.description) || 'unknown error') + ' You can try again.');
+  });
+  document.getElementById('pay').addEventListener('click', function () { rzp.open(); });
+  rzp.open();
+})();
+</script>
+<%- include('partials/footer') %>
